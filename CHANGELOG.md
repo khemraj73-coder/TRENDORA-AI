@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- Establish the initial TRENDORA AI application foundation and project continuity documents.
+- Add a configurable FastAPI health endpoint and a responsive branded React dashboard.
+- Clearly mark all future provider and product capabilities as not yet implemented.
+- Add SQLAlchemy user/profile, task, trend, and memory models with an initial Alembic migration.
+- Add SQLite/PostgreSQL configuration and a database readiness endpoint.
+- Verify API tests/lint, frontend production build, live API startup, and SQLite migration parity/rollback.

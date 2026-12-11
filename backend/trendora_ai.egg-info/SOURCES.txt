@@ -1,0 +1,13 @@
+pyproject.toml
+app/__init__.py
+app/config.py
+app/database.py
+app/main.py
+app/models.py
+tests/test_health.py
+tests/test_persistence.py
+trendora_ai.egg-info/PKG-INFO
+trendora_ai.egg-info/SOURCES.txt
+trendora_ai.egg-info/dependency_links.txt
+trendora_ai.egg-info/requires.txt
+trendora_ai.egg-info/top_level.txt
