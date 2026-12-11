@@ -40,6 +40,8 @@ Run backend tests with `pytest` from the repository root after installing the de
 
 SQLite is the default local database. For PostgreSQL, set `DATABASE_URL` to a SQLAlchemy URL such as `postgresql+psycopg://user:password@host/database` in the server environment, then apply Alembic migrations. Keep the actual URL and credentials out of source control.
 
+Set `JWT_SECRET` to a long random server-side value in production. Authentication endpoints are available at `/api/v1/auth/register`, `/api/v1/auth/login`, and `/api/v1/auth/me`. Ollama generation is available at `/api/v1/ai/generate`; if Ollama is unavailable, the API reports `503` and never substitutes fake output.
+
 ## Configuration and security
 
 `.env.example` contains non-secret defaults. Never commit production credentials. Secrets for future integrations belong in the deployment environment, not frontend variables. The current health endpoint returns only public service metadata and does not claim that external services are connected.

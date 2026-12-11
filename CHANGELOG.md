@@ -10,4 +10,5 @@
 - Add persisted agent task lifecycle and execution history.
 - Add trend, strategy, script, and storyboard domain APIs.
 - Add an Ollama-compatible generation adapter and Docker deployment assets.
+- Add PBKDF2 password hashing, JWT bearer authentication, and owner-role fields.
 - Verify API tests/lint, frontend production build, live API startup, and SQLite migration parity/rollback.

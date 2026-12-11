@@ -2,7 +2,7 @@
 
 ## Current milestones: Phases 1–3 foundation, persistence, and core domain
 
-**State:** Foundation, persistence, orchestration, content domain, and Ollama adapter foundations are implemented and verified. Publishing, OAuth, authentication, scheduled workers, and production video remain incomplete or external-credential dependent.
+**State:** Foundation, persistence, orchestration, content domain, Ollama adapter, and JWT/PBKDF2 authentication are implemented and verified. Publishing OAuth, scheduled workers, and production video remain incomplete or external-credential dependent.
 
 ### Verified at start
 
@@ -23,6 +23,7 @@
 - Added persisted agent tasks, execution history, enforced transitions, idempotency, trends, strategies, scripts, and storyboards.
 - Added a real Ollama HTTP adapter that reports unavailable services explicitly.
 - Added Docker Compose and separate frontend/backend containers.
+- Added registration, login, bearer-token verification, RBAC role fields, and authentication tests.
 
 ## Feature completion matrix
 

@@ -4,7 +4,7 @@
 
 Foundation, persistence, orchestration, and core domain, 2026-12-11:
 
-- Backend: `pytest` — **12 passed**.
+- Backend: `pytest` — **13 passed**.
 - Backend lint: `ruff check backend` — **passed**.
 - Frontend: `cd frontend && npm run build` — **passed** (TypeScript and Vite production build).
 - Live API: started Uvicorn and requested `/api/v1/health` and `/api/v1/ready` — **passed**.

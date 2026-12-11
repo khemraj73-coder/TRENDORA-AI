@@ -11,6 +11,14 @@ from sqlalchemy.orm import Session
 
 from app.agents import TASK_TRANSITIONS, TaskCreate, TaskTransition
 from app.ai import GenerateRequest, OllamaAdapter
+from app.auth import (
+    LoginRequest,
+    RegisterRequest,
+    create_access_token,
+    hash_password,
+    require_user,
+    verify_password,
+)
 from app.config import get_settings
 from app.database import engine, get_db
 from app.domain import (
@@ -95,6 +103,67 @@ async def generate_ai(payload: GenerateRequest) -> dict:
             status_code=502,
             detail={"error": "ollama_generation_failed", "status": exc.response.status_code},
         ) from exc
+
+
+@app.post("/api/v1/auth/register", tags=["auth"], status_code=201)
+def register(
+    payload: RegisterRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    existing = db.query(User).filter(User.email == str(payload.email)).first()
+    if existing:
+        raise HTTPException(status_code=409, detail={"error": "email_already_registered"})
+    user = User(
+        email=str(payload.email),
+        display_name=payload.display_name,
+        password_hash=hash_password(payload.password),
+        role="owner",
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer",
+        "user": {
+            "id": str(user.id),
+            "email": user.email,
+            "display_name": user.display_name,
+            "role": user.role,
+        },
+    }
+
+
+@app.post("/api/v1/auth/login", tags=["auth"])
+def login(
+    payload: LoginRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    user = db.query(User).filter(User.email == str(payload.email)).first()
+    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail={"error": "invalid_credentials"})
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer",
+        "user": {
+            "id": str(user.id),
+            "email": user.email,
+            "display_name": user.display_name,
+            "role": user.role,
+        },
+    }
+
+
+@app.get("/api/v1/auth/me", tags=["auth"])
+def current_user(user: Annotated[User, Depends(require_user)]) -> dict:
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "display_name": user.display_name,
+        "role": user.role,
+        "is_active": user.is_active,
+    }
 
 
 @app.post("/api/v1/tasks", tags=["agents"], status_code=201)
