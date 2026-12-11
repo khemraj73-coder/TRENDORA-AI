@@ -18,3 +18,5 @@ frontend/.env.local
 pytest-of-*/
 tmp*/
 _debug_*.py
+.setup-local/
+_setup_downloads*.py
