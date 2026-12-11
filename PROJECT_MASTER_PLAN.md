@@ -27,6 +27,6 @@ Phases 2–5 depend on Phase 1. Publishing integrations (6–7) depend on the co
 
 ## Current boundary
 
-The initial repository had no Phase 1 archive contents; it contained only a minimal README. The app now has a working foundation, authentication, user-controlled publishing policy, OAuth foundations, real YouTube Data API/upload adapters, persistent trend history, Ollama-based script generation, and private MP4 asset upload. Work continues on the remaining product phases rather than treating this vertical slice as complete.
+The initial repository had no Phase 1 archive contents; it contained only a minimal README. The app now has a working foundation, authentication, user-controlled publishing policy, OAuth foundations, real YouTube Data API/upload adapters, persistent trend history, Ollama-based script generation, private MP4 asset upload, and a bounded probe-verified FFmpeg vertical render pipeline. Voice/TTS, subtitles, Facebook publishing, scheduling, analytics, and email remain. Work continues on the remaining product phases rather than treating this vertical slice as complete.
 
 No Google or Meta credentials, authorized production accounts, production services, or provider quotas were available for live verification. Current delivery status is in `DEVELOPMENT_STATUS.md`; external integration status is in `API_INTEGRATION_STATUS.md`.

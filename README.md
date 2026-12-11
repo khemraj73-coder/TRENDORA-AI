@@ -4,7 +4,7 @@
 
 TRENDORA AI is a cloud-first platform for researching content opportunities, creating original social content, and managing authorized publishing workflows.
 
-> **Development status:** this is an in-progress product, not a complete autonomous platform. Authentication, sourced YouTube trend discovery, Ollama script/storyboard generation, media upload and user-authorized YouTube publishing foundations are implemented. Rendering, Facebook Reel publishing, scheduled publish execution, analytics, email, and memory controls are incomplete. See `DEVELOPMENT_STATUS.md`.
+> **Development status:** this is an in-progress product, not a complete autonomous platform. Authentication, sourced YouTube trend discovery, Ollama script/storyboard generation, private media upload, bounded FFmpeg vertical rendering, and user-authorized YouTube publishing foundations are implemented. Voice/TTS, subtitles, Facebook Reel publishing, scheduled publish execution, analytics, email, and memory controls are incomplete. See `DEVELOPMENT_STATUS.md`.
 
 ## Run locally
 
@@ -42,7 +42,7 @@ SQLite is the default local database. For PostgreSQL, set `DATABASE_URL` to a SQ
 
 Set a long random `JWT_SECRET` and a valid Fernet `TOKEN_ENCRYPTION_KEY` in production. The Google/Meta OAuth clients and YouTube Data API key are optional for local startup but required for their real provider workflows. Keep all credentials server-side. Auth endpoints are `/api/v1/auth/register`, `/api/v1/auth/login`, and `/api/v1/auth/me`. Ollama generation is available through the content-script workflow; if Ollama is unavailable, the API reports an error and does not substitute fake output.
 
-The Video Library accepts private MP4 uploads subject to `MAX_VIDEO_UPLOAD_BYTES`; uploads are owner-scoped and require an explicit user rights attestation before publishing. The YouTube publish action makes a real provider call when an authorized OAuth account and valid credentials are configured. It is not a mock/dry-run. Do not retry an uncertain provider upload before checking YouTube Studio.
+The Video Library accepts private MP4 uploads subject to `MAX_VIDEO_UPLOAD_BYTES`; uploads are owner-scoped and require an explicit user rights attestation before rendering or publishing. A confirmed asset can be rendered into a bounded 1080×1920 H.264/AAC MP4 when FFmpeg/ffprobe are installed (`FFMPEG_BINARY`, `FFPROBE_BINARY`); the renderer enforces `RENDER_MAX_DURATION_SECONDS`, `RENDER_TIMEOUT_SECONDS`, `RENDER_MAX_OUTPUT_BYTES`, `RENDER_MAX_CONCURRENCY`, and `RENDER_THREADS`, then validates the output with ffprobe. Rendering is a transcode step only: it does not add TTS, subtitles, or licensed stock media. The YouTube publish action makes a real provider call when an authorized OAuth account and valid credentials are configured. It is not a mock/dry-run. Do not retry an uncertain provider upload before checking YouTube Studio.
 
 The Docker Compose profile stores the SQLite database and media under its persistent volume. A `.env` file is required by Compose; copy `.env.example` before launching it. Production PostgreSQL, HTTPS, backup/restore, cloud object storage, and live Docker runtime checks remain deployment tasks.
 

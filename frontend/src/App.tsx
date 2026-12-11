@@ -73,6 +73,22 @@ type MediaAsset = {
   created_at: string;
 };
 
+type RenderJob = {
+  id: string;
+  source_media_asset_id: string;
+  output_media_asset_id: string | null;
+  profile: string;
+  status: string;
+  progress: number;
+  attempts: number;
+  max_duration_seconds: number;
+  max_output_bytes: number;
+  output_size_bytes: number | null;
+  output_duration_seconds: number | null;
+  error: { error?: string; detail?: string } | null;
+  created_at: string;
+};
+
 type GeneratedContent = {
   script: {
     topic: string;
@@ -161,6 +177,8 @@ function App() {
   const [accounts, setAccounts] = useState<PlatformAccount[]>([]);
   const [publishingJobs, setPublishingJobs] = useState<PublishingJob[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
+  const [renderJobs, setRenderJobs] = useState<RenderJob[]>([]);
+  const [renderBusyId, setRenderBusyId] = useState("");
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [selectedYoutubeAccount, setSelectedYoutubeAccount] = useState("");
@@ -264,11 +282,13 @@ function App() {
       Promise.all([
         fetch(`${apiBase}/api/v1/media-assets`, { headers }),
         fetch(`${apiBase}/api/v1/platform-accounts`, { headers }),
+        fetch(`${apiBase}/api/v1/render-jobs`, { headers }),
       ])
-        .then(async ([assetsResponse, accountsResponse]) => {
-          if (!assetsResponse.ok || !accountsResponse.ok) throw new Error("Could not load video assets and connected channels.");
+        .then(async ([assetsResponse, accountsResponse, rendersResponse]) => {
+          if (!assetsResponse.ok || !accountsResponse.ok || !rendersResponse.ok) throw new Error("Could not load video assets, render jobs and connected channels.");
           setMediaAssets(await assetsResponse.json() as MediaAsset[]);
           setAccounts(await accountsResponse.json() as PlatformAccount[]);
+          setRenderJobs(await rendersResponse.json() as RenderJob[]);
         })
         .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
     }
@@ -478,6 +498,48 @@ function App() {
       return;
     }
     setMediaAssets((assets) => assets.map((asset) => asset.id === assetId ? data : asset));
+  }
+
+  async function renderMediaAsset(asset: MediaAsset) {
+    if (renderBusyId) return;
+    setPageError("");
+    setPublishMessage("");
+    setRenderBusyId(asset.id);
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` };
+    try {
+      const createResponse = await fetch(`${apiBase}/api/v1/render-jobs`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          user_id: user?.id,
+          media_asset_id: asset.id,
+          profile: "reel-vertical",
+          idempotency_key: `render:${asset.id}`,
+        }),
+      });
+      const createData = await createResponse.json() as RenderJob & { detail?: { error?: string } };
+      if (!createResponse.ok) throw new Error(createData.detail?.error?.replace(/_/g, " ") || "Could not create render job.");
+      setRenderJobs((jobs) => [createData, ...jobs.filter((job) => job.id !== createData.id)]);
+
+      const runResponse = await fetch(`${apiBase}/api/v1/render-jobs/${createData.id}/run`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const runData = await runResponse.json() as RenderJob & { detail?: { error?: string } };
+      if (!runResponse.ok) throw new Error(runData.detail?.error?.replace(/_/g, " ") || "Rendering failed.");
+      setRenderJobs((jobs) => [runData, ...jobs.filter((job) => job.id !== runData.id)]);
+      setPublishMessage(`Vertical MP4 ready (${runData.profile}, ${Math.round(runData.output_duration_seconds || 0)}s). Review it in the video library before publishing.`);
+
+      const assetsResponse = await fetch(`${apiBase}/api/v1/media-assets`, { headers: { Authorization: `Bearer ${authToken}` } });
+      if (assetsResponse.ok) setMediaAssets(await assetsResponse.json() as MediaAsset[]);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Rendering failed.");
+      const jobsResponse = await fetch(`${apiBase}/api/v1/render-jobs`, { headers: { Authorization: `Bearer ${authToken}` } });
+      if (jobsResponse.ok) setRenderJobs(await jobsResponse.json() as RenderJob[]);
+    } finally {
+      setRenderBusyId("");
+    }
   }
 
   async function publishMediaAsset(asset: MediaAsset) {
@@ -802,7 +864,7 @@ function App() {
               <h1>Video library</h1>
               <div className="panel settings-panel">
                 <h2>Upload finished MP4 videos</h2>
-                <p>Uploads are stored privately and scoped to your account. Files require your rights attestation before publishing. Video rendering and transcoding are not enabled yet.</p>
+                <p>Uploads are stored privately and scoped to your account. Confirmed assets can be rendered into a bounded 1080×1920 MP4. Voiceover, stock-footage sourcing and subtitle burn-in are not implemented yet.</p>
                 {pageError && <p className="form-error" role="alert">{pageError}</p>}
                 <form className="policy-form" onSubmit={(event) => void uploadVideo(event)}>
                   <label>Select MP4 (maximum 250 MB)<input type="file" accept="video/mp4,.mp4" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} required /></label>
@@ -812,7 +874,9 @@ function App() {
                 <label>YouTube channel<select value={selectedYoutubeAccount} onChange={(event) => setSelectedYoutubeAccount(event.target.value)}><option value="">Select an authorized channel</option>{accounts.filter((account) => account.platform === "youtube" && account.status === "authorized").map((account) => <option value={account.id} key={account.id}>{account.display_name}</option>)}</select></label>
                 <label>YouTube title<input maxLength={100} value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></label>
                 {publishMessage && <p className="success-message" role="status">{publishMessage}</p>}
-                {mediaAssets.length === 0 ? <p>No videos uploaded yet.</p> : <div className="data-list">{mediaAssets.map((asset) => <div className="data-row" key={asset.id}><span>{asset.original_filename}<small>{(asset.size_bytes / 1_000_000).toFixed(1)} MB · SHA-256 {asset.sha256.slice(0, 12)}…</small></span><div className="account-actions"><strong>{asset.rights_status.replace("_", " ")}</strong>{asset.rights_status === "unverified" ? <button type="button" className="disconnect-button" onClick={() => void confirmVideoRights(asset.id)}>Confirm rights</button> : <button type="button" className="publish-button" disabled={!selectedYoutubeAccount || !publishTitle.trim()} onClick={() => void publishMediaAsset(asset)}>Publish privately</button>}</div></div>)}</div>}
+                {mediaAssets.length === 0 ? <p>No videos uploaded yet.</p> : <div className="data-list">{mediaAssets.map((asset) => <div className="data-row" key={asset.id}><span>{asset.original_filename}<small>{(asset.size_bytes / 1_000_000).toFixed(1)} MB · SHA-256 {asset.sha256.slice(0, 12)}…</small></span><div className="account-actions"><strong>{asset.rights_status.replace("_", " ")}</strong>{asset.rights_status === "unverified" ? <button type="button" className="disconnect-button" onClick={() => void confirmVideoRights(asset.id)}>Confirm rights</button> : <><button type="button" className="disconnect-button" disabled={renderBusyId === asset.id} onClick={() => void renderMediaAsset(asset)}>{renderBusyId === asset.id ? "Rendering…" : "Render vertical"}</button><button type="button" className="publish-button" disabled={!selectedYoutubeAccount || !publishTitle.trim()} onClick={() => void publishMediaAsset(asset)}>Publish privately</button></>}</div></div>)}</div>}
+                <h3>Render jobs</h3>
+                {renderJobs.length === 0 ? <p>No render jobs created yet.</p> : <div className="data-list">{renderJobs.map((job) => <div className="data-row" key={job.id}><span>{job.profile} · {job.status}<small>{job.error?.error || (job.output_duration_seconds ? `${job.output_duration_seconds.toFixed(1)}s · ${((job.output_size_bytes || 0) / 1_000_000).toFixed(1)} MB` : `attempt ${job.attempts} · limit ${job.max_duration_seconds}s`)}</small></span><strong>{job.progress}%</strong></div>)}</div>}
               </div>
             </section>
           ) : active === "Content studio" ? (

@@ -10,7 +10,8 @@
 | Meta OAuth | Official OAuth/Page resolution and encrypted Page credentials | Offline tests only; requires Meta app, app review, granted Page scopes and authorized Page |
 | Facebook Reels publishing | Not implemented | No publishing executor; do not treat OAuth connection as publishing availability |
 | SMTP/email | Not implemented | No email is sent or reported as delivered |
-| FFmpeg/TTS/Whisper | Not implemented | No render or voice pipeline; media upload is not video production |
+| FFmpeg render | Local bounded transcode to probe-verified 1080×1920 H.264/AAC MP4; owner-only, rights-confirmed source | Unit/lifecycle tests; real end-to-end render test runs when FFmpeg/ffprobe are installed and is skipped otherwise |
+| TTS/Whisper/subtitles | Not implemented | No voiceover or caption pipeline; rendering does not add audio narration or burned-in text |
 | Analytics | Not implemented | No platform analytics API reads or fabricated metric values |
 | Google Trends | Not implemented | Evaluate source availability, licensing, and API restrictions before adding |
 | Local storage | Private user-scoped media volume | Works in local/Compose design; not object storage; backup/retention policy required |

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.agents import TASK_TRANSITIONS, TaskCreate, TaskTransition
 from app.ai import GenerateRequest, OllamaAdapter
@@ -45,6 +46,7 @@ from app.models import (
     OAuthState,
     PlatformAccount,
     PublishingJob,
+    RenderJob,
     Script,
     Storyboard,
     TaskExecution,
@@ -55,6 +57,12 @@ from app.publishing import (
     PUBLISHING_TRANSITIONS,
     PublishingJobCreate,
     PublishingTransition,
+)
+from app.rendering import (
+    PROFILES,
+    RenderError,
+    RenderJobCreate,
+    render_video,
 )
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
@@ -1076,6 +1084,233 @@ def confirm_media_rights(
     return serialize_media_asset(asset)
 
 
+@app.post("/api/v1/render-jobs", tags=["media"], status_code=201)
+def create_render_job(
+    payload: RenderJobCreate,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    if payload.user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
+    if payload.profile not in PROFILES:
+        raise HTTPException(
+            status_code=422, detail={"error": "unsupported_render_profile"}
+        )
+    existing = db.query(RenderJob).filter(
+        RenderJob.user_id == user.id,
+        RenderJob.idempotency_key == payload.idempotency_key,
+    ).first()
+    if existing:
+        return serialize_render_job(existing)
+
+    source = db.get(MediaAsset, payload.media_asset_id)
+    if not source or source.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
+    if source.rights_status != "user_confirmed":
+        raise HTTPException(
+            status_code=409, detail={"error": "media_rights_not_confirmed"}
+        )
+    if payload.storyboard_id:
+        storyboard = db.get(Storyboard, payload.storyboard_id)
+        if not storyboard:
+            raise HTTPException(status_code=404, detail={"error": "storyboard_not_found"})
+        script = db.get(Script, storyboard.script_id)
+        if not script or script.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "storyboard_not_found"})
+
+    active = db.query(RenderJob.id).filter(
+        RenderJob.user_id == user.id,
+        RenderJob.source_media_asset_id == source.id,
+        RenderJob.status.in_(("queued", "running")),
+    ).first()
+    if active:
+        raise HTTPException(
+            status_code=409, detail={"error": "render_already_in_progress"}
+        )
+
+    job = RenderJob(
+        user_id=user.id,
+        source_media_asset_id=source.id,
+        storyboard_id=payload.storyboard_id,
+        profile=payload.profile,
+        idempotency_key=payload.idempotency_key,
+        max_duration_seconds=settings.render_max_duration_seconds,
+        timeout_seconds=settings.render_timeout_seconds,
+        max_output_bytes=settings.render_max_output_bytes,
+    )
+    db.add(job)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        existing = db.query(RenderJob).filter(
+            RenderJob.user_id == user.id,
+            RenderJob.idempotency_key == payload.idempotency_key,
+        ).first()
+        if existing:
+            return serialize_render_job(existing)
+        raise HTTPException(
+            status_code=409, detail={"error": "render_job_conflict"}
+        ) from exc
+    db.refresh(job)
+    return serialize_render_job(job)
+
+
+@app.get("/api/v1/render-jobs", tags=["media"])
+def list_render_jobs(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[dict]:
+    jobs = (
+        db.query(RenderJob)
+        .filter(RenderJob.user_id == user.id)
+        .order_by(RenderJob.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [serialize_render_job(job) for job in jobs]
+
+
+@app.get("/api/v1/render-jobs/{job_id}", tags=["media"])
+def get_render_job(
+    job_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    job = db.get(RenderJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "render_job_not_found"})
+    return serialize_render_job(job)
+
+
+RENDER_ERROR_HTTP_STATUS = {
+    "ffmpeg_unavailable": 503,
+    "ffprobe_unavailable": 503,
+    "render_capacity_reached": 429,
+    "render_timeout": 504,
+}
+
+
+def render_http_error(error: RenderError) -> HTTPException:
+    detail: dict[str, str] = {"error": error.code}
+    if error.detail:
+        detail["detail"] = error.detail[:1000]
+    return HTTPException(
+        status_code=RENDER_ERROR_HTTP_STATUS.get(error.code, 500),
+        detail=detail,
+    )
+
+
+@app.post("/api/v1/render-jobs/{job_id}/run", tags=["media"])
+async def run_render_job(
+    job_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    job = db.get(RenderJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "render_job_not_found"})
+    if job.status == "succeeded":
+        return serialize_render_job(job)
+    if job.status == "running":
+        raise HTTPException(status_code=409, detail={"error": "render_already_running"})
+    if job.status not in {"queued", "failed"}:
+        raise HTTPException(status_code=409, detail={"error": "invalid_render_state"})
+
+    source = db.get(MediaAsset, job.source_media_asset_id)
+    if not source or source.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "source_media_not_found"})
+    if source.rights_status != "user_confirmed":
+        raise HTTPException(
+            status_code=409, detail={"error": "media_rights_not_confirmed"}
+        )
+    input_path = settings.media_storage_path / source.storage_key
+    if not input_path.is_file():
+        raise HTTPException(status_code=409, detail={"error": "source_media_file_missing"})
+
+    output_key = f"renders/{job.id}.mp4"
+    output_path = settings.media_storage_path / output_key
+    job.status = "running"
+    job.started_at = datetime.now(UTC)
+    job.completed_at = None
+    job.attempts += 1
+    job.progress = 5
+    job.error_data = None
+    db.commit()
+
+    try:
+        metadata = await run_in_threadpool(
+            render_video,
+            input_path=input_path,
+            output_path=output_path,
+            profile_name=job.profile,
+            max_duration_seconds=job.max_duration_seconds,
+            timeout_seconds=job.timeout_seconds,
+            max_output_bytes=job.max_output_bytes,
+            threads=settings.render_threads,
+            ffmpeg_binary=settings.ffmpeg_binary,
+            ffprobe_binary=settings.ffprobe_binary,
+            max_concurrency=settings.render_max_concurrency,
+        )
+    except RenderError as exc:
+        output_path.unlink(missing_ok=True)
+        job = db.get(RenderJob, job_id) or job
+        job.status = "failed"
+        job.progress = 0
+        job.error_data = {"error": exc.code}
+        if exc.detail:
+            job.error_data["detail"] = exc.detail[:1000]
+        job.completed_at = datetime.now(UTC)
+        db.commit()
+        raise render_http_error(exc) from exc
+    except Exception as exc:
+        db.rollback()
+        output_path.unlink(missing_ok=True)
+        failed_job = db.get(RenderJob, job_id)
+        if failed_job:
+            failed_job.status = "failed"
+            failed_job.progress = 0
+            failed_job.error_data = {"error": "render_worker_failed"}
+            failed_job.completed_at = datetime.now(UTC)
+            db.commit()
+        raise HTTPException(
+            status_code=500, detail={"error": "render_worker_failed"}
+        ) from exc
+
+    existing_asset = db.query(MediaAsset).filter(
+        MediaAsset.user_id == user.id,
+        MediaAsset.sha256 == metadata["sha256"],
+    ).first()
+    if existing_asset:
+        output_path.unlink(missing_ok=True)
+        output_asset = existing_asset
+    else:
+        output_asset = MediaAsset(
+            id=uuid4(),
+            user_id=user.id,
+            original_filename=f"{Path(source.original_filename).stem}-vertical.mp4",
+            content_type="video/mp4",
+            size_bytes=metadata["size_bytes"],
+            sha256=metadata["sha256"],
+            storage_key=output_key,
+            provenance="rendered",
+            rights_status=source.rights_status,
+            rights_note=f"Derived from user-confirmed source media asset {source.id}.",
+        )
+        db.add(output_asset)
+    job.output_media_asset_id = output_asset.id
+    job.output_size_bytes = metadata["size_bytes"]
+    job.output_sha256 = metadata["sha256"]
+    job.output_duration_seconds = metadata["duration_seconds"]
+    job.status = "succeeded"
+    job.progress = 100
+    job.completed_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(job)
+    return serialize_render_job(job)
+
+
 @app.post("/api/v1/publishing/jobs", tags=["publishing"], status_code=201)
 def create_publishing_job(
     payload: PublishingJobCreate,
@@ -1445,6 +1680,33 @@ def serialize_media_asset(asset: MediaAsset) -> dict:
         "rights_status": asset.rights_status,
         "rights_note": asset.rights_note,
         "created_at": asset.created_at.isoformat(),
+    }
+
+
+def serialize_render_job(job: RenderJob) -> dict:
+    return {
+        "id": str(job.id),
+        "user_id": str(job.user_id),
+        "source_media_asset_id": str(job.source_media_asset_id),
+        "storyboard_id": str(job.storyboard_id) if job.storyboard_id else None,
+        "output_media_asset_id": str(job.output_media_asset_id)
+        if job.output_media_asset_id
+        else None,
+        "profile": job.profile,
+        "status": job.status,
+        "idempotency_key": job.idempotency_key,
+        "attempts": job.attempts,
+        "progress": job.progress,
+        "max_duration_seconds": job.max_duration_seconds,
+        "timeout_seconds": job.timeout_seconds,
+        "max_output_bytes": job.max_output_bytes,
+        "output_size_bytes": job.output_size_bytes,
+        "output_sha256": job.output_sha256,
+        "output_duration_seconds": job.output_duration_seconds,
+        "error": job.error_data,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "created_at": job.created_at.isoformat(),
     }
 
 

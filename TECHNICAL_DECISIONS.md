@@ -17,6 +17,10 @@
 | Do not automatically retry uncertain provider uploads | A timeout may happen after a provider accepted the video; ambiguous delivery is surfaced for manual review to avoid duplicate posts. |
 | Keep publishing execution explicit until durable worker recovery exists | APScheduler currently refreshes trends; it does not claim to execute scheduled publishing jobs. |
 | Store local media on the configured persistent volume | Simple for local development and Compose; production object storage is a required future service. |
+| Render with a fixed FFmpeg argv and no shell | User-controlled text never becomes a command line; the profile, codecs, filter graph, and muxer flags are server constants. |
+| Snapshot render limits on each job | A configuration change cannot widen an already-created job; duration, byte, thread, and timeout limits are auditable. |
+| Require a probe-validated output before publishing it | Codec, resolution, frame rate, and duration drift are rejected instead of trusting FFmpeg’s exit code alone. |
+| Create rendered output as a new derived `MediaAsset` | Preserves provenance (`rendered`), reuses the same checksum deduplication and publishing gates, and never overwrites the source. |
 
 ## Revisit when
 

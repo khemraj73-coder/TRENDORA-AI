@@ -10,6 +10,7 @@ FastAPI API ───── SQLAlchemy + Alembic ───── SQLite / Postgr
     ├── authentication, ownership and permission policies
     ├── Google/Meta OAuth state and encrypted credential storage
     ├── YouTube trends, Ollama content generation, publishing API
+    ├── bounded FFmpeg render jobs (probe-verified 9:16 MP4)
     └── private media uploads ───── persistent local media volume
 
 APScheduler worker ───── periodic YouTube chart refresh
@@ -24,7 +25,8 @@ The browser is untrusted. Provider credentials and OAuth tokens remain server-si
 - YouTube uploads use the official resumable upload endpoint. The adapter streams the uploaded file and validates Google’s returned upload host.
 - Publishing requires an authorized account, a user-configured policy, emergency stop disabled, a user-owned media asset, and a user rights attestation.
 - A database uniqueness constraint prevents the same media asset from being submitted to one account twice. Ambiguous upload failures are marked and not automatically retried.
-- The scheduled worker currently refreshes sourced YouTube chart trends only; it does not process publishing jobs.
+- Rendering is a local subprocess boundary: fixed FFmpeg argv (never a shell), rights-confirmed owner-only source, duration/size/thread/concurrency/timeout limits captured on the job, and an ffprobe gate before the output is stored as a derived asset.
+- The scheduled worker currently refreshes sourced YouTube chart trends only; it does not process publishing jobs or queued render jobs.
 
 ## Persistence
 
@@ -32,7 +34,7 @@ SQLAlchemy models and migrations currently cover users/profiles, content strateg
 
 ## Remaining architecture work
 
-Add a durable worker queue and render/publish execution lifecycle, bounded FFmpeg and TTS workers, object-storage abstraction, audit logs, provider analytics, notifications, and operational observability. The current media path is a local persistent volume, not cloud object storage. See `DEVELOPMENT_STATUS.md` for the verified completion matrix.
+Add a durable worker queue and publish execution lifecycle, TTS/subtitle workers (the FFmpeg transcode path exists), object-storage abstraction, audit logs, provider analytics, notifications, and operational observability. The current media path is a local persistent volume, not cloud object storage. See `DEVELOPMENT_STATUS.md` for the verified completion matrix.
 
 ## Trust and safety boundaries
 

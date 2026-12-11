@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-**State:** The application foundation, authenticated API, persistent content/task domains, YouTube trend discovery, provider OAuth, user-controlled automation policy, uploaded-media library, and an explicitly invoked YouTube upload path are implemented. The app is not a complete autonomous social media business: video rendering, Facebook publishing, reliable scheduled publishing, analytics, email, memory controls, and multiple production hardening areas remain.
+**State:** The application foundation, authenticated API, persistent content/task domains, YouTube trend discovery, provider OAuth, user-controlled automation policy, uploaded-media library, bounded FFmpeg vertical rendering, and an explicitly invoked YouTube upload path are implemented. The app is not a complete autonomous social media business: voiceover/subtitles, Facebook publishing, reliable scheduled publishing, analytics, email, memory controls, and multiple production hardening areas remain.
 
 ## Verified implementation
 
@@ -15,6 +15,7 @@
 - Publishing permissions include manual/assisted/autonomous modes, platform/topic restrictions, daily caps, resource setting, and emergency stop. Account credentials cannot be exposed via the API.
 - MP4 uploads are size-capped, isolated by user, checksummed/deduplicated, container-box checked, and require a user rights attestation before publishing.
 - Official YouTube resumable-upload adapter and explicit publish endpoint use encrypted/refreshable OAuth tokens, private-by-default settings, one media asset per channel, and no automatic retry after uncertain provider delivery.
+- Bounded FFmpeg render jobs (migration `0012`) convert a user-owned, rights-confirmed MP4 into a verified 1080×1920 H.264/AAC 30 FPS vertical MP4. Duration, output size, thread count, concurrency, and wall-clock timeout are snapshotted per job; the output is re-probed for codec, resolution, FPS, and duration before it becomes a derived media asset. No TTS, stock-media download, or subtitle burn-in is claimed.
 - Dockerfiles, Compose services, persistent SQLite/media volume, environment template, Nginx response headers, and a separate trend-refresh worker are present.
 - Current offline checks: backend tests, Ruff, frontend production build, Alembic migration/parity check, and offline Compose YAML parsing.
 
@@ -28,8 +29,8 @@
 | Agent tasks and orchestration | Partially implemented | Durable contracts/lifecycle exist; no general-purpose autonomous agent executor |
 | Trend intelligence | Partially implemented | Real YouTube chart API adapter and history; Google Trends/Meta insights and scoring validation remain |
 | Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation; no fact verification, rights agent, or quality gate |
-| Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation; no independent license verification or object storage |
-| Video production | Not implemented | No rendering, image/stock selection, voice/TTS, captions, thumbnails, or automated QC |
+| Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation, and derived render assets; no independent license verification or object storage |
+| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC; no image/stock selection, voice/TTS, captions, thumbnails, or storyboard burn-in |
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
 | Facebook OAuth and publishing | OAuth foundation only | Connection flow exists; Reel publishing executor is not implemented |
 | Scheduling/autonomy | Partially implemented | Policy and trend-refresh worker exist; no durable scheduled publishing/recovery worker |
@@ -48,7 +49,7 @@
 
 ## Next exact development task
 
-Implement a bounded FFmpeg video-rendering worker that converts owned, rights-attested media/storyboard inputs into a verified vertical MP4; keep rendering status and resource limits persisted and test the pipeline without claiming TTS or licensed-stock sourcing is complete.
+Implement the official Facebook Reels publishing adapter (`video_reels` initialize/upload/finish) behind the existing user-triggered, policy-checked publishing job lifecycle, with encrypted Page credentials, idempotency, ambiguous-delivery handling, and mocked-transport tests; do not claim live availability without an approved Meta app and authorized Page.
 
 ## Completion policy
 

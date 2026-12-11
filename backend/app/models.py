@@ -4,9 +4,11 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -375,6 +377,70 @@ class MediaAsset(Base):
             name="ck_media_asset_rights_status",
         ),
         UniqueConstraint("user_id", "sha256", name="uq_media_asset_user_checksum"),
+    )
+
+
+class RenderJob(Base):
+    __tablename__ = "render_jobs"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    source_media_asset_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media_assets.id", ondelete="CASCADE"),
+        index=True,
+    )
+    storyboard_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("storyboards.id", ondelete="SET NULL"),
+    )
+    output_media_asset_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media_assets.id", ondelete="SET NULL"),
+        index=True,
+    )
+    profile: Mapped[str] = mapped_column(String(40), default="reel-vertical")
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    max_duration_seconds: Mapped[int] = mapped_column(Integer)
+    timeout_seconds: Mapped[int] = mapped_column(Integer)
+    max_output_bytes: Mapped[int] = mapped_column(BigInteger)
+    output_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
+    output_duration_seconds: Mapped[float | None] = mapped_column(Float)
+    error_data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
+            name="ck_render_job_status",
+        ),
+        CheckConstraint(
+            "progress >= 0 AND progress <= 100",
+            name="ck_render_job_progress_range",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_render_job_attempts_nonnegative"),
+        CheckConstraint(
+            "max_duration_seconds > 0", name="ck_render_job_duration_positive"
+        ),
+        CheckConstraint("timeout_seconds > 0", name="ck_render_job_timeout_positive"),
+        CheckConstraint(
+            "max_output_bytes > 0", name="ck_render_job_output_limit_positive"
+        ),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_render_job_user_idempotency",
+        ),
     )
 
 
