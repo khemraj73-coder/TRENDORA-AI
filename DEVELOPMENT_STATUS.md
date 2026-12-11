@@ -34,9 +34,9 @@
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
 | Facebook OAuth and publishing | Implemented, externally gated | Resumable `video_reels` adapter (initialize → chunked transfer → finish) behind the shared policy-checked executor; mocked-transport tests pass; live publishing requires an approved Meta app and authorized Page |
 | Scheduling/autonomy | Partially implemented | Worker polls due queued jobs (`PUBLISHING_POLL_SECONDS`), re-checks policy/account/rights, defers on emergency stop/daily cap, and marks definite failures failed; uncertain deliveries require manual review |
-| Analytics and learning | Not implemented | No provider analytics ingestion or strategy learning |
-| Email and notifications | Not implemented | SMTP configuration and delivery handling absent |
-| Memory controls | Not implemented | Memory table exists; no user CRUD/export/deletion/retrieval UI |
+| Analytics and learning | Partially implemented | Manual per-job sync stores measured YouTube/Facebook metrics (migration `0013`); absent metrics stay absent; no automated learning yet |
+| Email and notifications | Partially implemented | Configurable SMTP with branded templates, publish-result notifications, and an owner test-send endpoint; delivery only claimed after SMTP acceptance |
+| Memory controls | Implemented | Owner-scoped list/create/update/delete/export API and AI Memory dashboard page |
 | Deployment/backup | Foundation only | Compose configuration exists; Docker daemon/cloud/HTTPS/backup runtime not verified |
 
 ## External blockers and limitations

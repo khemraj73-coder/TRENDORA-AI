@@ -18,6 +18,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.agents import TASK_TRANSITIONS, TaskCreate, TaskTransition
 from app.ai import GenerateRequest, OllamaAdapter
+from app.analytics import (
+    AnalyticsError,
+    fetch_facebook_metrics,
+    fetch_youtube_metrics,
+)
 from app.auth import (
     LoginRequest,
     RegisterRequest,
@@ -36,13 +41,23 @@ from app.domain import (
     StoryboardCreate,
     StrategyCreate,
 )
+from app.email_service import (
+    EmailDeliveryError,
+    EmailNotConfigured,
+    build_test_email,
+    send_email,
+    smtp_configured,
+)
 from app.facebook_publisher import publish_reel
 from app.media import RightsConfirmation
+from app.memory import MemoryCreate, MemoryUpdate, serialize_memory
 from app.models import (
     AgentTask,
+    AnalyticsSnapshot,
     AutomationPolicy,
     ContentStrategy,
     MediaAsset,
+    MemoryEntry,
     OAuthCredential,
     OAuthState,
     PlatformAccount,
@@ -68,7 +83,7 @@ from app.rendering import (
 )
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
-from app.youtube_publisher import refresh_access_token, upload_video
+from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
 
 settings = get_settings()
 
@@ -82,7 +97,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -1508,6 +1523,222 @@ async def publish_video_now(
     except PublishExecutionError as exc:
         raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
     return serialize_publishing_job(completed)
+
+@app.get("/api/v1/analytics", tags=["analytics"])
+def list_analytics_snapshots(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[dict]:
+    snapshots = (
+        db.query(AnalyticsSnapshot)
+        .filter(AnalyticsSnapshot.user_id == user.id)
+        .order_by(AnalyticsSnapshot.observed_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [serialize_analytics_snapshot(snapshot) for snapshot in snapshots]
+
+
+@app.post("/api/v1/analytics/sync/{job_id}", tags=["analytics"], status_code=201)
+async def sync_publishing_analytics(
+    job_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    job = db.get(PublishingJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "publishing_job_not_found"})
+    if job.status != "succeeded" or not job.external_post_id:
+        raise HTTPException(status_code=409, detail={"error": "job_not_published"})
+    account = db.get(PlatformAccount, job.platform_account_id)
+    if not account or account.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "platform_account_not_found"})
+    credential = (
+        db.query(OAuthCredential)
+        .filter(OAuthCredential.platform_account_id == account.id)
+        .first()
+    )
+    if not credential:
+        raise HTTPException(status_code=409, detail={"error": "platform_credentials_unavailable"})
+    try:
+        vault = TokenVault()
+        access_token = vault.decrypt(credential.encrypted_access_token)
+        if job.platform == "youtube":
+            expiration = credential.token_expires_at
+            if expiration and expiration.tzinfo is None:
+                expiration = expiration.replace(tzinfo=UTC)
+            if expiration and expiration <= datetime.now(UTC) + timedelta(seconds=60):
+                if not credential.encrypted_refresh_token:
+                    raise HTTPException(status_code=409, detail={"error": "youtube_authorization_expired"})
+                refresh_token = vault.decrypt(credential.encrypted_refresh_token)
+                async with httpx.AsyncClient(timeout=20) as client:
+                    access_token, expires_in = await refresh_access_token(
+                        refresh_token,
+                        settings.google_client_id,
+                        settings.google_client_secret,
+                        client,
+                    )
+                credential.encrypted_access_token = vault.encrypt(access_token)
+                credential.token_expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
+                credential.updated_at = datetime.now(UTC)
+                db.commit()
+    except HTTPException:
+        raise
+    except (ValueError, YouTubePublishError) as exc:
+        raise HTTPException(status_code=503, detail={"error": "platform_authorization_unavailable"}) from exc
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            if job.platform == "youtube":
+                metrics = await fetch_youtube_metrics(
+                    access_token=access_token,
+                    video_id=job.external_post_id,
+                    client=client,
+                )
+                source = "youtube_videos_statistics"
+            else:
+                metrics = await fetch_facebook_metrics(
+                    access_token=access_token,
+                    video_id=job.external_post_id,
+                    client=client,
+                    api_version=settings.meta_api_version,
+                )
+                source = "facebook_video_insights"
+    except AnalyticsError as exc:
+        raise HTTPException(status_code=502, detail={"error": exc.code}) from exc
+
+    snapshot = AnalyticsSnapshot(
+        user_id=user.id,
+        publishing_job_id=job.id,
+        platform=job.platform,
+        external_post_id=job.external_post_id,
+        metrics=metrics,
+        source=source,
+        observed_at=datetime.now(UTC),
+    )
+    db.add(snapshot)
+    db.commit()
+    db.refresh(snapshot)
+    return serialize_analytics_snapshot(snapshot)
+
+
+@app.get("/api/v1/memory", tags=["memory"])
+def list_memory(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+) -> list[dict]:
+    entries = (
+        db.query(MemoryEntry)
+        .filter(MemoryEntry.user_id == user.id)
+        .order_by(MemoryEntry.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [serialize_memory(entry) for entry in entries]
+
+
+@app.get("/api/v1/memory/export", tags=["memory"])
+def export_memory(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    entries = (
+        db.query(MemoryEntry)
+        .filter(MemoryEntry.user_id == user.id)
+        .order_by(MemoryEntry.created_at.asc())
+        .all()
+    )
+    return {
+        "user_id": str(user.id),
+        "exported_at": datetime.now(UTC).isoformat(),
+        "memories": [serialize_memory(entry) for entry in entries],
+    }
+
+
+@app.post("/api/v1/memory", tags=["memory"], status_code=201)
+def create_memory(
+    payload: MemoryCreate,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    entry = MemoryEntry(
+        user_id=user.id,
+        category=payload.category.strip(),
+        content=payload.content.strip(),
+        origin="user",
+        is_verified_user_preference=True,
+        confidence=1.0,
+    )
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+    return serialize_memory(entry)
+
+
+@app.put("/api/v1/memory/{memory_id}", tags=["memory"])
+def update_memory(
+    memory_id: UUID,
+    payload: MemoryUpdate,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    entry = db.get(MemoryEntry, memory_id)
+    if not entry or entry.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "memory_not_found"})
+    if payload.category is not None:
+        entry.category = payload.category.strip()
+    if payload.content is not None:
+        entry.content = payload.content.strip()
+    db.commit()
+    db.refresh(entry)
+    return serialize_memory(entry)
+
+
+@app.delete("/api/v1/memory/{memory_id}", tags=["memory"])
+def delete_memory(
+    memory_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    entry = db.get(MemoryEntry, memory_id)
+    if not entry or entry.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "memory_not_found"})
+    db.delete(entry)
+    db.commit()
+    return {"id": str(memory_id), "status": "deleted"}
+
+
+@app.post("/api/v1/email/test", tags=["email"])
+def send_test_email(
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    if not smtp_configured():
+        raise HTTPException(status_code=503, detail={"error": "smtp_not_configured"})
+    subject, text_body, html_body = build_test_email(user.email)
+    try:
+        send_email(recipient=user.email, subject=subject, text_body=text_body, html_body=html_body)
+    except EmailNotConfigured as exc:
+        raise HTTPException(status_code=503, detail={"error": "smtp_not_configured"}) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=502, detail={"error": "email_delivery_failed"}) from exc
+    return {"status": "sent", "recipient": user.email}
+
+
+def serialize_analytics_snapshot(snapshot: AnalyticsSnapshot) -> dict:
+    return {
+        "id": str(snapshot.id),
+        "user_id": str(snapshot.user_id),
+        "publishing_job_id": str(snapshot.publishing_job_id) if snapshot.publishing_job_id else None,
+        "platform": snapshot.platform,
+        "external_post_id": snapshot.external_post_id,
+        "metrics": snapshot.metrics,
+        "source": snapshot.source,
+        "observed_at": snapshot.observed_at.isoformat(),
+        "created_at": snapshot.created_at.isoformat(),
+    }
+
 
 def serialize_platform_account(account: PlatformAccount) -> dict:
     return {

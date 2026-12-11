@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     render_threads: Annotated[int, Field(ge=1, le=8)] = 2
     publishing_poll_seconds: Annotated[int, Field(ge=5, le=3600)] = 30
     publishing_batch_size: Annotated[int, Field(ge=1, le=50)] = 5
+    analytics_sync_interval_minutes: Annotated[int, Field(ge=15, le=10080)] = 1440
+    smtp_host: str = ""
+    smtp_port: Annotated[int, Field(ge=1, le=65535)] = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_use_tls: bool = True
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

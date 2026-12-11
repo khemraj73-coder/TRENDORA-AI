@@ -110,6 +110,24 @@ type GeneratedContent = {
   model: string;
 };
 
+type AnalyticsSnapshot = {
+  id: string;
+  platform: string;
+  external_post_id: string;
+  metrics: Record<string, number>;
+  source: string;
+  observed_at: string;
+};
+
+type MemoryEntry = {
+  id: string;
+  category: string;
+  content: string;
+  origin: string;
+  is_verified_user_preference: boolean;
+  created_at: string;
+};
+
 type DashboardCounts = {
   published: number;
   trends: number;
@@ -125,18 +143,14 @@ const navigation = [
   { label: "Publishing calendar", icon: "▦", group: "Workspace" },
   { label: "Agent monitor", icon: "◎", group: "Workspace" },
   { label: "Analytics", icon: "▥", group: "Workspace" },
+  { label: "AI memory", icon: "◈", group: "Workspace" },
+  { label: "Email center", icon: "✉", group: "Manage" },
   { label: "Connections", icon: "⤳", group: "Manage" },
   { label: "Settings", icon: "⚙", group: "Manage" },
 ];
 
 const comingSoon: Record<string, string> = {
-  "Trend intelligence": "Connect an approved trend source to see sourced opportunities here.",
-  "Content studio": "Script planning and original video production are not implemented yet.",
-  "Publishing calendar": "Your calendar will appear after a publishing workflow is configured.",
   "Agent monitor": "Agent orchestration is not running yet. No background work is being simulated.",
-  Analytics: "Connect a social account to see metrics. Unavailable data will never be shown as zero.",
-  Connections: "Official Facebook and YouTube authorization flows are not implemented yet.",
-  Settings: "Account, brand, and permission settings will be available in a later milestone.",
 };
 
 function BrandMark({ small = false }: { small?: boolean }) {
@@ -191,6 +205,11 @@ function App() {
   const [scriptLanguage, setScriptLanguage] = useState("en");
   const [scriptDuration, setScriptDuration] = useState(45);
   const [generatedContent, setGeneratedContent] = useState<GeneratedContent | null>(null);
+  const [analyticsSnapshots, setAnalyticsSnapshots] = useState<AnalyticsSnapshot[]>([]);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [memoryCategory, setMemoryCategory] = useState("preference");
+  const [memoryContent, setMemoryContent] = useState("");
+  const [emailMessage, setEmailMessage] = useState("");
   const [trendMessage, setTrendMessage] = useState("");
   const [pageError, setPageError] = useState("");
   const [dashboardCounts, setDashboardCounts] = useState<DashboardCounts | null>(null);
@@ -267,6 +286,22 @@ function App() {
         .then(async (response) => {
           if (!response.ok) throw new Error("Could not load connected accounts.");
           setAccounts(await response.json() as PlatformAccount[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Analytics") {
+      fetch(`${apiBase}/api/v1/analytics`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load analytics snapshots.");
+          setAnalyticsSnapshots(await response.json() as AnalyticsSnapshot[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "AI memory") {
+      fetch(`${apiBase}/api/v1/memory`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load AI memory.");
+          setMemories(await response.json() as MemoryEntry[]);
         })
         .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
     }
@@ -498,6 +533,89 @@ function App() {
       return;
     }
     setMediaAssets((assets) => assets.map((asset) => asset.id === assetId ? data : asset));
+  }
+
+  async function syncJobAnalytics(jobId: string) {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/analytics/sync/${jobId}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = await response.json() as AnalyticsSnapshot & { detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Analytics sync failed.");
+      return;
+    }
+    setAnalyticsSnapshots((items) => [data, ...items]);
+    setPublishMessage("Latest measured metrics saved to Analytics.");
+  }
+
+  async function createMemoryEntry(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/memory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ category: memoryCategory, content: memoryContent }),
+    });
+    const data = await response.json() as MemoryEntry & { detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Could not save memory.");
+      return;
+    }
+    setMemories((items) => [data, ...items]);
+    setMemoryContent("");
+  }
+
+  async function deleteMemoryEntry(memoryId: string) {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/memory/${memoryId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (!response.ok) {
+      setPageError("Could not delete memory entry.");
+      return;
+    }
+    setMemories((items) => items.filter((item) => item.id !== memoryId));
+  }
+
+  async function exportMemories() {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/memory/export`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (!response.ok) {
+      setPageError("Memory export failed.");
+      return;
+    }
+    const blob = new Blob([JSON.stringify(await response.json(), null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "trendora-memory-export.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function sendTestEmail() {
+    setPageError("");
+    setEmailMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/email/test`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = await response.json() as { status?: string; recipient?: string; detail?: { error?: string } };
+    if (!response.ok) {
+      setEmailMessage(data.detail?.error?.replace(/_/g, " ") || "Email test failed.");
+      return;
+    }
+    setEmailMessage(`Test email accepted by SMTP server for ${data.recipient ?? user?.email ?? "your account"}.`);
   }
 
   async function renderMediaAsset(asset: MediaAsset) {
@@ -853,7 +971,7 @@ function App() {
               <div className="panel settings-panel">
                 {pageError && <p className="form-error" role="alert">{pageError}</p>}
                 {publishingJobs.length === 0 ? <div className="inline-empty"><h2>No publishing jobs</h2><p>Jobs only proceed within saved permissions, quotas, approval mode, and emergency-stop state.</p></div> : (
-                  <div className="data-list">{publishingJobs.map((job) => <div className="data-row" key={job.id}><span>{String(job.payload.title || job.platform)}<small>{job.platform} · {job.scheduled_at ? new Date(job.scheduled_at).toLocaleString() : "Unscheduled"}</small></span><strong>{job.status}</strong></div>)}</div>
+                  <div className="data-list">{publishingJobs.map((job) => <div className="data-row" key={job.id}><span>{String(job.payload.title || job.platform)}<small>{job.platform} · {job.scheduled_at ? new Date(job.scheduled_at).toLocaleString() : "Unscheduled"}</small></span><div className="account-actions"><strong>{job.status}</strong>{job.status === "succeeded" && <button type="button" className="publish-button" onClick={() => void syncJobAnalytics(job.id)}>Sync metrics</button>}</div></div>)}</div>
                 )}
                 <button type="button" className="text-button" onClick={() => setRefresh((value) => value + 1)}>Refresh jobs <span>↻</span></button>
               </div>
@@ -910,6 +1028,46 @@ function App() {
                   <p className="script-verification">Fact check: {generatedContent.script.fact_check_status} · Rights review: {generatedContent.script.copyright_status}</p>
                   <div className="data-list">{generatedContent.storyboard.scenes.map((scene, index) => <div className="data-row" key={`${scene.start_seconds}-${index}`}><span>{scene.start_seconds}s–{scene.end_seconds}s · {scene.visual_description}<small>{scene.on_screen_text}</small></span></div>)}</div>
                 </article>}
+              </div>
+            </section>
+          ) : active === "Analytics" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> MEASURED PERFORMANCE</p>
+              <h1>Analytics</h1>
+              <div className="panel settings-panel">
+                <h2>Provider-measured snapshots</h2>
+                <p>Only values returned by the official platform APIs are shown. Metrics a provider does not return stay absent — they are never displayed as zero. Sync fresh metrics from a succeeded job in the Publishing calendar.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {publishMessage && <p className="success-message" role="status">{publishMessage}</p>}
+                {analyticsSnapshots.length === 0 ? <p>No analytics snapshots yet. Publish a video, then sync its metrics.</p> : <div className="data-list">{analyticsSnapshots.map((snapshot) => <div className="data-row" key={snapshot.id}><span>{snapshot.platform} · {snapshot.external_post_id}<small>{snapshot.source} · {new Date(snapshot.observed_at).toLocaleString()}</small></span><strong>{Object.entries(snapshot.metrics).map(([name, value]) => `${name.replace("_", " ")}: ${value}`).join(" · ")}</strong></div>)}</div>}
+              </div>
+            </section>
+          ) : active === "AI memory" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> PERSISTENT MEMORY</p>
+              <h1>AI memory</h1>
+              <div className="panel settings-panel">
+                <h2>What TRENDORA AI remembers</h2>
+                <p>Entries you save here are verified user preferences. You can edit, export, or delete any entry at any time.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                <form className="policy-form" onSubmit={(event) => void createMemoryEntry(event)}>
+                  <label>Category<input value={memoryCategory} onChange={(event) => setMemoryCategory(event.target.value)} maxLength={80} /></label>
+                  <label>Memory<textarea required minLength={1} rows={3} value={memoryContent} onChange={(event) => setMemoryContent(event.target.value)} placeholder="e.g. Post technology videos in Nepali at 10 AM and 7 PM" /></label>
+                  <button type="submit" className="auth-submit">Save memory <span>→</span></button>
+                </form>
+                <button type="button" className="text-button" onClick={() => void exportMemories()}>Export memories (JSON) <span>↓</span></button>
+                {memories.length === 0 ? <p>No memories saved yet.</p> : <div className="data-list">{memories.map((entry) => <div className="data-row" key={entry.id}><span>{entry.content}<small>{entry.category} · {entry.origin} · {entry.is_verified_user_preference ? "verified preference" : "unverified"}</small></span><button type="button" className="disconnect-button" onClick={() => void deleteMemoryEntry(entry.id)}>Delete</button></div>)}</div>}
+              </div>
+            </section>
+          ) : active === "Email center" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> BRAND COMMUNICATION</p>
+              <h1>Email center</h1>
+              <div className="panel settings-panel">
+                <h2>Publish notifications</h2>
+                <p>When SMTP is configured on the server, TRENDORA AI sends branded publish success/failure notifications to your account email ({user?.email ?? "—"}). Official contact: khemraj73@gmail.com. A message is only reported as sent after the SMTP server accepts it.</p>
+                {emailMessage && <p className="success-message" role="status">{emailMessage}</p>}
+                <button type="button" className="auth-submit" onClick={() => void sendTestEmail()}>Send test email <span>→</span></button>
               </div>
             </section>
           ) : (

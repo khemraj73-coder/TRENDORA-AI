@@ -6,6 +6,7 @@ callables are injected so tests can substitute mocked provider transports
 without touching production code paths.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.email_service import notify_publish_result
 from app.facebook_publisher import FacebookPublishError, publish_reel
 from app.models import (
     AutomationPolicy,
@@ -248,6 +250,13 @@ async def run_publishing_job(
                 "delivery_uncertain": exc.code in DELIVERY_UNCERTAIN_CODES,
             }
             db.commit()
+        await _notify_owner(
+            user=user,
+            succeeded=False,
+            platform=job.platform,
+            payload=job.payload,
+            external_id=None,
+        )
         raise PublishExecutionError(
             exc.code,
             http_status=502,
@@ -262,7 +271,36 @@ async def run_publishing_job(
     completed_job.published_at = datetime.now(UTC)
     db.commit()
     db.refresh(completed_job)
+    await _notify_owner(
+        user=user,
+        succeeded=True,
+        platform=completed_job.platform,
+        payload=completed_job.payload,
+        external_id=external_id,
+    )
     return completed_job
+
+
+async def _notify_owner(
+    *,
+    user: User,
+    succeeded: bool,
+    platform: str,
+    payload: dict,
+    external_id: str | None,
+) -> None:
+    title = str(payload.get("title") or payload.get("description") or "Untitled video")[:100]
+    try:
+        await asyncio.to_thread(
+            notify_publish_result,
+            recipient=user.email,
+            succeeded=succeeded,
+            platform=platform,
+            title=title,
+            external_id=external_id,
+        )
+    except Exception:  # noqa: BLE001 - notifications must never fail publishing
+        return
 
 
 def resolve_media_path(asset: MediaAsset) -> Path:

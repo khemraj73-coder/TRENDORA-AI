@@ -9,10 +9,10 @@
 | YouTube upload | Official resumable upload endpoint, private by default, streamed MP4, refreshed OAuth access token | Mocked HTTP transport only; requires live Google credentials, upload-enabled channel, API quota and review of provider behavior |
 | Meta OAuth | Official OAuth/Page resolution and encrypted Page credentials | Offline tests only; requires Meta app, app review, granted Page scopes and authorized Page |
 | Facebook Reels publishing | Resumable Graph API adapter (`video_reels` initialize/transfer/finish) wired into the shared publishing executor | Mocked-transport tests only; requires approved Meta app, granted `pages_manage_posts`, and an authorized Page for live verification |
-| SMTP/email | Not implemented | No email is sent or reported as delivered |
+| SMTP/email | Configurable SMTP service, branded templates, publish notifications, owner test-send endpoint | Requires `SMTP_HOST`/`SMTP_FROM` (and credentials/TLS as applicable); unconfigured servers return `smtp_not_configured` and never claim delivery |
 | FFmpeg render | Local bounded transcode to probe-verified 1080×1920 H.264/AAC MP4; owner-only, rights-confirmed source | Unit/lifecycle tests; real end-to-end render test runs when FFmpeg/ffprobe are installed and is skipped otherwise |
 | TTS/Whisper/subtitles | Not implemented | No voiceover or caption pipeline; rendering does not add audio narration or burned-in text |
-| Analytics | Not implemented | No platform analytics API reads or fabricated metric values |
+| Analytics | YouTube `videos` statistics and Facebook `video_insights` adapters behind `POST /api/v1/analytics/sync/{job_id}` | Mocked-transport tests; requires authorized account credentials and live provider verification; watch-time/retention need additional scopes not yet requested |
 | Google Trends | Not implemented | Evaluate source availability, licensing, and API restrictions before adding |
 | Local storage | Private user-scoped media volume | Works in local/Compose design; not object storage; backup/retention policy required |
 
