@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
     smtp_use_tls: bool = True
+    auth_rate_limit_per_minute: Annotated[int, Field(ge=1, le=1000)] = 30
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

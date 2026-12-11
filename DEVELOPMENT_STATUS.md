@@ -26,11 +26,11 @@
 | Brand and authenticated dashboard | Partially implemented | Working API-backed screens exist; full navigation, accessibility and light theme remain |
 | Authentication and tenant boundaries | Foundation implemented | PBKDF2/JWT and ownership tests; production RBAC/session lifecycle and rate limiting remain |
 | Database and migrations | Implemented foundation | SQLite migration/parity verified through `0011`; PostgreSQL runtime not exercised |
-| Agent tasks and orchestration | Partially implemented | Durable contracts/lifecycle exist; no general-purpose autonomous agent executor |
+| Agent tasks and orchestration | Partially implemented | Command Center (`POST /api/v1/command`) turns natural-language goals into validated, persisted tasks via Ollama; tasks still progress through explicit transitions rather than a fully autonomous executor loop |
 | Trend intelligence | Partially implemented | Real YouTube chart API adapter and history; Google Trends/Meta insights and scoring validation remain |
 | Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation; no fact verification, rights agent, or quality gate |
 | Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation, and derived render assets; no independent license verification or object storage |
-| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC; no image/stock selection, voice/TTS, captions, thumbnails, or storyboard burn-in |
+| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC, storyboard-linked ASS subtitle burn-in, and branded thumbnails (`POST /media-assets/{id}/thumbnail`); no voice/TTS, Whisper captions, or image/stock selection |
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
 | Facebook OAuth and publishing | Implemented, externally gated | Resumable `video_reels` adapter (initialize → chunked transfer → finish) behind the shared policy-checked executor; mocked-transport tests pass; live publishing requires an approved Meta app and authorized Page |
 | Scheduling/autonomy | Partially implemented | Worker polls due queued jobs (`PUBLISHING_POLL_SECONDS`), re-checks policy/account/rights, defers on emergency stop/daily cap, and marks definite failures failed; uncertain deliveries require manual review |

@@ -137,6 +137,7 @@ type DashboardCounts = {
 
 const navigation = [
   { label: "Overview", icon: "◫", group: "Workspace" },
+  { label: "AI Command Center", icon: "✦", group: "Workspace" },
   { label: "Trend intelligence", icon: "⌁", group: "Workspace" },
   { label: "Content studio", icon: "✳", group: "Workspace" },
   { label: "Video library", icon: "▣", group: "Workspace" },
@@ -210,6 +211,9 @@ function App() {
   const [memoryCategory, setMemoryCategory] = useState("preference");
   const [memoryContent, setMemoryContent] = useState("");
   const [emailMessage, setEmailMessage] = useState("");
+  const [commandInstruction, setCommandInstruction] = useState("");
+  const [commandResult, setCommandResult] = useState<{ summary: string; model: string; tasks: Array<{ id: string; title: string; task_type: string; status: string }> } | null>(null);
+  const [commandBusy, setCommandBusy] = useState(false);
   const [trendMessage, setTrendMessage] = useState("");
   const [pageError, setPageError] = useState("");
   const [dashboardCounts, setDashboardCounts] = useState<DashboardCounts | null>(null);
@@ -618,6 +622,44 @@ function App() {
     setEmailMessage(`Test email accepted by SMTP server for ${data.recipient ?? user?.email ?? "your account"}.`);
   }
 
+  async function runCommand(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPageError("");
+    setCommandBusy(true);
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    try {
+      const response = await fetch(`${apiBase}/api/v1/command`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ instruction: commandInstruction }),
+      });
+      const data = await response.json() as { summary: string; model: string; tasks: Array<{ id: string; title: string; task_type: string; status: string }>; detail?: { error?: string } };
+      if (!response.ok) throw new Error(data.detail?.error?.replace(/_/g, " ") || "Command planning failed. Is Ollama running?");
+      setCommandResult(data);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Command planning failed.");
+    } finally {
+      setCommandBusy(false);
+    }
+  }
+
+  async function createThumbnail(asset: MediaAsset) {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/media-assets/${asset.id}/thumbnail`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ title: publishTitle.trim(), profile: "shorts" }),
+    });
+    const data = await response.json() as MediaAsset & { detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Thumbnail generation failed.");
+      return;
+    }
+    setMediaAssets((assets) => [data, ...assets.filter((item) => item.id !== data.id)]);
+    setPublishMessage(`Thumbnail ready: ${data.original_filename}`);
+  }
+
   async function renderMediaAsset(asset: MediaAsset) {
     if (renderBusyId) return;
     setPageError("");
@@ -982,7 +1024,7 @@ function App() {
               <h1>Video library</h1>
               <div className="panel settings-panel">
                 <h2>Upload finished MP4 videos</h2>
-                <p>Uploads are stored privately and scoped to your account. Confirmed assets can be rendered into a bounded 1080×1920 MP4. Voiceover, stock-footage sourcing and subtitle burn-in are not implemented yet.</p>
+                <p>Uploads are stored privately and scoped to your account. Confirmed assets can be rendered into a bounded 1080×1920 MP4 (storyboard text is burned in as subtitles when a storyboard is linked). Voiceover/TTS and stock-footage sourcing are not implemented yet.</p>
                 {pageError && <p className="form-error" role="alert">{pageError}</p>}
                 <form className="policy-form" onSubmit={(event) => void uploadVideo(event)}>
                   <label>Select MP4 (maximum 250 MB)<input type="file" accept="video/mp4,.mp4" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} required /></label>
@@ -992,7 +1034,7 @@ function App() {
                 <label>YouTube channel<select value={selectedYoutubeAccount} onChange={(event) => setSelectedYoutubeAccount(event.target.value)}><option value="">Select an authorized channel</option>{accounts.filter((account) => account.platform === "youtube" && account.status === "authorized").map((account) => <option value={account.id} key={account.id}>{account.display_name}</option>)}</select></label>
                 <label>YouTube title<input maxLength={100} value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></label>
                 {publishMessage && <p className="success-message" role="status">{publishMessage}</p>}
-                {mediaAssets.length === 0 ? <p>No videos uploaded yet.</p> : <div className="data-list">{mediaAssets.map((asset) => <div className="data-row" key={asset.id}><span>{asset.original_filename}<small>{(asset.size_bytes / 1_000_000).toFixed(1)} MB · SHA-256 {asset.sha256.slice(0, 12)}…</small></span><div className="account-actions"><strong>{asset.rights_status.replace("_", " ")}</strong>{asset.rights_status === "unverified" ? <button type="button" className="disconnect-button" onClick={() => void confirmVideoRights(asset.id)}>Confirm rights</button> : <><button type="button" className="disconnect-button" disabled={renderBusyId === asset.id} onClick={() => void renderMediaAsset(asset)}>{renderBusyId === asset.id ? "Rendering…" : "Render vertical"}</button><button type="button" className="publish-button" disabled={!selectedYoutubeAccount || !publishTitle.trim()} onClick={() => void publishMediaAsset(asset)}>Publish privately</button></>}</div></div>)}</div>}
+                {mediaAssets.length === 0 ? <p>No videos uploaded yet.</p> : <div className="data-list">{mediaAssets.map((asset) => <div className="data-row" key={asset.id}><span>{asset.original_filename}<small>{(asset.size_bytes / 1_000_000).toFixed(1)} MB · SHA-256 {asset.sha256.slice(0, 12)}…</small></span><div className="account-actions"><strong>{asset.rights_status.replace("_", " ")}</strong>{asset.rights_status === "unverified" ? <button type="button" className="disconnect-button" onClick={() => void confirmVideoRights(asset.id)}>Confirm rights</button> : <><button type="button" className="disconnect-button" disabled={renderBusyId === asset.id} onClick={() => void renderMediaAsset(asset)}>{renderBusyId === asset.id ? "Rendering…" : "Render vertical"}</button><button type="button" className="disconnect-button" onClick={() => void createThumbnail(asset)}>Thumbnail</button><button type="button" className="publish-button" disabled={!selectedYoutubeAccount || !publishTitle.trim()} onClick={() => void publishMediaAsset(asset)}>Publish privately</button></>}</div></div>)}</div>}
                 <h3>Render jobs</h3>
                 {renderJobs.length === 0 ? <p>No render jobs created yet.</p> : <div className="data-list">{renderJobs.map((job) => <div className="data-row" key={job.id}><span>{job.profile} · {job.status}<small>{job.error?.error || (job.output_duration_seconds ? `${job.output_duration_seconds.toFixed(1)}s · ${((job.output_size_bytes || 0) / 1_000_000).toFixed(1)} MB` : `attempt ${job.attempts} · limit ${job.max_duration_seconds}s`)}</small></span><strong>{job.progress}%</strong></div>)}</div>}
               </div>
@@ -1028,6 +1070,25 @@ function App() {
                   <p className="script-verification">Fact check: {generatedContent.script.fact_check_status} · Rights review: {generatedContent.script.copyright_status}</p>
                   <div className="data-list">{generatedContent.storyboard.scenes.map((scene, index) => <div className="data-row" key={`${scene.start_seconds}-${index}`}><span>{scene.start_seconds}s–{scene.end_seconds}s · {scene.visual_description}<small>{scene.on_screen_text}</small></span></div>)}</div>
                 </article>}
+              </div>
+            </section>
+          ) : active === "AI Command Center" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> CENTRAL AI BRAIN</p>
+              <h1>AI Command Center</h1>
+              <div className="panel settings-panel">
+                <h2>Give TRENDORA AI a goal</h2>
+                <p>Describe the outcome in your own words. The orchestrator turns it into a validated task plan (trend research, scripting, rendering, publishing, learning…) and queues each task for the Agent Monitor. Planning uses your configured local Ollama model; nothing is published without your saved permissions.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                <form className="policy-form" onSubmit={(event) => void runCommand(event)}>
+                  <label>Instruction<textarea required minLength={2} rows={4} value={commandInstruction} onChange={(event) => setCommandInstruction(event.target.value)} placeholder="e.g. Research technology trends today, draft a 45-second Nepali script, and prepare a vertical video" /></label>
+                  <button type="submit" className="auth-submit" disabled={commandBusy}>{commandBusy ? "Planning…" : "Create plan"} <span>✦</span></button>
+                </form>
+                {commandResult && <div>
+                  <p className="success-message" role="status">{commandResult.summary} <small>· model {commandResult.model}</small></p>
+                  <div className="data-list">{commandResult.tasks.map((task) => <div className="data-row" key={task.id}><span>{task.title}<small>{task.task_type}</small></span><strong>{task.status}</strong></div>)}</div>
+                  <button type="button" className="text-button" onClick={() => setActive("Agent monitor")}>Open Agent Monitor <span>→</span></button>
+                </div>}
               </div>
             </section>
           ) : active === "Analytics" ? (

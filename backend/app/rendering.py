@@ -88,6 +88,48 @@ def _profile(name: str) -> RenderProfile:
         raise RenderError("unsupported_render_profile") from exc
 
 
+def _ass_timestamp(seconds: float) -> str:
+    total_centiseconds = round(max(0.0, seconds) * 100)
+    hours, remainder = divmod(total_centiseconds, 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    secs, centiseconds = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centiseconds:02d}"
+
+
+def build_ass_subtitles(scenes: list[dict[str, Any]], output_path: Path) -> Path:
+    """Generate an ASS subtitle file from storyboard on-screen text."""
+
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Default,Arial,54,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,1,2,48,48,64,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    for scene in scenes:
+        text = str(scene.get("on_screen_text") or "").strip()
+        if not text:
+            continue
+        start = _ass_timestamp(float(scene.get("start_seconds") or 0))
+        end = _ass_timestamp(max(float(scene.get("start_seconds") or 0) + 0.5, float(scene.get("end_seconds") or 0)))
+        escaped = text.replace("\\", "").replace("\n", " ").replace("{", "").replace("}", "")
+        lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{escaped}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output_path
+
+
+def _escape_subtitle_filter_path(path: Path) -> str:
+    normalized = str(path.resolve()).replace("\\", "/")
+    return normalized.replace(":", "\\:").replace("'", "\\'")
+
+
 def build_ffmpeg_command(
     *,
     ffmpeg_binary: str,
@@ -97,12 +139,15 @@ def build_ffmpeg_command(
     max_duration_seconds: int,
     max_output_bytes: int,
     threads: int,
+    subtitle_path: Path | None = None,
 ) -> list[str]:
     filter_chain = (
         f"scale={profile.width}:{profile.height}:force_original_aspect_ratio=decrease,"
         f"pad={profile.width}:{profile.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
         f"fps={profile.fps}"
     )
+    if subtitle_path is not None:
+        filter_chain += f",subtitles='{_escape_subtitle_filter_path(subtitle_path)}'"
     return [
         ffmpeg_binary,
         "-hide_banner",
@@ -272,6 +317,7 @@ def render_video(
     ffmpeg_binary: str,
     ffprobe_binary: str,
     max_concurrency: int = 1,
+    subtitle_path: Path | None = None,
 ) -> dict[str, Any]:
     """Render one bounded vertical MP4 and verify the result.
 
@@ -297,6 +343,7 @@ def render_video(
             max_duration_seconds=max_duration_seconds,
             max_output_bytes=max_output_bytes,
             threads=threads,
+            subtitle_path=subtitle_path,
         )
         result = _run(command, timeout_seconds=timeout_seconds)
         if result.returncode != 0:

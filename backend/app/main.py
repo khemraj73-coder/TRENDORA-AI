@@ -10,13 +10,13 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.agents import TASK_TRANSITIONS, TaskCreate, TaskTransition
+from app.agents import TASK_TRANSITIONS, TASK_TYPES, TaskCreate, TaskTransition
 from app.ai import GenerateRequest, OllamaAdapter
 from app.analytics import (
     AnalyticsError,
@@ -79,8 +79,10 @@ from app.rendering import (
     PROFILES,
     RenderError,
     RenderJobCreate,
+    build_ass_subtitles,
     render_video,
 )
+from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
 from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
@@ -100,6 +102,34 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+import threading as _threading
+
+from fastapi import Request as _Request
+from fastapi.responses import JSONResponse as _JSONResponse
+
+_auth_hits: dict[tuple[str, int], int] = {}
+_auth_hits_lock = _threading.Lock()
+
+
+@app.middleware("http")
+async def auth_rate_limit(request: _Request, call_next):
+    if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/register"} and request.method == "POST":
+        minute = int(datetime.now(UTC).timestamp() // 60)
+        client_ip = request.client.host if request.client else "unknown"
+        key = (client_ip, minute)
+        with _auth_hits_lock:
+            count = _auth_hits.get(key, 0) + 1
+            _auth_hits[key] = count
+            if len(_auth_hits) > 10000:
+                _auth_hits.clear()
+                _auth_hits[key] = count
+        if count > settings.auth_rate_limit_per_minute:
+            return _JSONResponse(
+                status_code=429,
+                content={"detail": {"error": "too_many_auth_attempts"}},
+            )
+    return await call_next(request)
 
 
 @app.get("/api/v1/health", tags=["system"])
@@ -1256,6 +1286,13 @@ async def run_render_job(
     job.error_data = None
     db.commit()
 
+    subtitle_path: Path | None = None
+    if job.storyboard_id:
+        storyboard = db.get(Storyboard, job.storyboard_id)
+        if storyboard and storyboard.scenes:
+            subtitle_path = settings.media_storage_path / f"renders/{job.id}.ass"
+            build_ass_subtitles(storyboard.scenes, subtitle_path)
+
     try:
         metadata = await run_in_threadpool(
             render_video,
@@ -1269,6 +1306,7 @@ async def run_render_job(
             ffmpeg_binary=settings.ffmpeg_binary,
             ffprobe_binary=settings.ffprobe_binary,
             max_concurrency=settings.render_max_concurrency,
+            subtitle_path=subtitle_path,
         )
     except RenderError as exc:
         output_path.unlink(missing_ok=True)
@@ -1738,6 +1776,141 @@ def serialize_analytics_snapshot(snapshot: AnalyticsSnapshot) -> dict:
         "observed_at": snapshot.observed_at.isoformat(),
         "created_at": snapshot.created_at.isoformat(),
     }
+
+
+@app.post("/api/v1/media-assets/{asset_id}/thumbnail", tags=["media"], status_code=201)
+async def create_thumbnail(
+    asset_id: UUID,
+    payload: ThumbnailCreate,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    asset = db.get(MediaAsset, asset_id)
+    if not asset or asset.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
+    if asset.rights_status != "user_confirmed":
+        raise HTTPException(status_code=409, detail={"error": "media_rights_not_confirmed"})
+    asset_root = settings.media_storage_path.resolve()
+    video_path = (asset_root / asset.storage_key).resolve()
+    if not video_path.is_relative_to(asset_root) or not video_path.is_file():
+        raise HTTPException(status_code=409, detail={"error": "media_asset_unavailable"})
+
+    thumbnail_id = uuid4()
+    storage_key = f"thumbnails/{thumbnail_id}.png"
+    output_path = settings.media_storage_path / storage_key
+    try:
+        metadata = await run_in_threadpool(
+            generate_thumbnail,
+            video_path=video_path,
+            output_path=output_path,
+            title=payload.title or Path(asset.original_filename).stem.replace("-", " ").replace("_", " "),
+            profile=payload.profile,
+            ffmpeg_binary=settings.ffmpeg_binary,
+        )
+    except ThumbnailError as exc:
+        output_path.unlink(missing_ok=True)
+        status = 503 if exc.code == "ffmpeg_unavailable" else 422
+        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+
+    digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
+    existing = db.query(MediaAsset).filter(
+        MediaAsset.user_id == user.id,
+        MediaAsset.sha256 == digest,
+    ).first()
+    if existing:
+        output_path.unlink(missing_ok=True)
+        return serialize_media_asset(existing)
+
+    thumbnail_asset = MediaAsset(
+        id=thumbnail_id,
+        user_id=user.id,
+        original_filename=f"{Path(asset.original_filename).stem}-thumbnail.png",
+        content_type="image/png",
+        size_bytes=metadata["size_bytes"],
+        sha256=digest,
+        storage_key=storage_key,
+        provenance="rendered_thumbnail",
+        rights_status=asset.rights_status,
+        rights_note=f"Generated from user-confirmed source media asset {asset.id}.",
+    )
+    db.add(thumbnail_asset)
+    db.commit()
+    db.refresh(thumbnail_asset)
+    return serialize_media_asset(thumbnail_asset)
+
+
+class CommandRequest(BaseModel):
+    instruction: str = Field(min_length=2, max_length=4000)
+
+
+class PlannedTask(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    task_type: str = Field(min_length=2, max_length=80)
+    input: dict = Field(default_factory=dict)
+
+
+class CommandPlan(BaseModel):
+    summary: str = Field(min_length=1, max_length=2000)
+    tasks: list[PlannedTask] = Field(min_length=1, max_length=20)
+
+
+@app.post("/api/v1/command", tags=["agents"], status_code=201)
+async def run_command(
+    payload: CommandRequest,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    allowed = ", ".join(sorted(TASK_TYPES))
+    adapter = OllamaAdapter(settings.ollama_base_url, settings.ollama_model)
+    try:
+        generated = await adapter.generate(
+            GenerateRequest(
+                system=(
+                    "You are the TRENDORA AI central orchestrator. Translate the user's "
+                    "instruction into a bounded structured plan. Only use these task types: "
+                    f"{allowed}. Never include credentials, system commands, or publishing "
+                    "actions that bypass user policy. Return only JSON matching the schema."
+                ),
+                prompt=f"User instruction:\n{payload.instruction}",
+                format=CommandPlan.model_json_schema(),
+                temperature=0.3,
+            )
+        )
+    except httpx.ConnectError as exc:
+        raise HTTPException(status_code=503, detail={"error": "ollama_unavailable"}) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail={"error": "ollama_generation_timeout"}) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"error": "ollama_generation_failed", "status": exc.response.status_code},
+        ) from exc
+
+    try:
+        plan = CommandPlan.model_validate_json(generated["response"])
+    except (ValidationError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=502, detail={"error": "invalid_model_output"}) from exc
+
+    created: list[dict] = []
+    for item in plan.tasks:
+        if item.task_type not in TASK_TYPES:
+            raise HTTPException(status_code=502, detail={"error": "invalid_model_output"})
+        task = AgentTask(
+            user_id=user.id,
+            task_type=item.task_type,
+            status="queued",
+            input_data={
+                "title": item.title,
+                "instruction": payload.instruction,
+                "params": item.input if isinstance(item.input, dict) else {},
+                "source": "command_center",
+            },
+        )
+        db.add(task)
+        db.flush()
+        created.append({"id": str(task.id), "title": item.title, "task_type": item.task_type, "status": task.status})
+    db.commit()
+    return {"summary": plan.summary, "model": generated.get("model", settings.ollama_model), "tasks": created}
 
 
 def serialize_platform_account(account: PlatformAccount) -> dict:
