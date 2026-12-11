@@ -15,20 +15,6 @@ PUBLISHING_TRANSITIONS = {
 }
 
 
-class PlatformAccountCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    user_id: UUID
-    platform: str = Field(pattern=r"^(facebook|youtube)$")
-    external_account_id: str | None = Field(default=None, max_length=256)
-    display_name: str = Field(min_length=1, max_length=200)
-    status: str = Field(
-        default="disconnected",
-        pattern=r"^(connected|authorized|expired|disconnected)$",
-    )
-    authorized_scopes: list[str] = Field(default_factory=list)
-
-
 class PublishingJobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

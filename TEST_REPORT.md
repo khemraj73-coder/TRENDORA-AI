@@ -1,22 +1,28 @@
 # Test Report
 
-## Latest run
+## Latest verified milestone
 
-Foundation, persistence, orchestration, and core domain, 2026-12-11:
-
-- Backend: `pytest` — **14 passed**.
-- Backend lint: `ruff check backend` — **passed**.
+- Backend: `.venv/bin/pytest` — **26 passed**.
+- Backend lint: `.venv/bin/ruff check backend` — **passed**.
 - Frontend: `cd frontend && npm run build` — **passed** (TypeScript and Vite production build).
-- Live API: started Uvicorn and requested `/api/v1/health` and `/api/v1/ready` — **passed**.
-- SQLite migration: upgrade, Alembic model parity check, downgrade, and re-upgrade — **passed**.
-- Agent lifecycle, domain workflow, and Ollama unavailable-state tests — **passed**.
-- Publishing account/job idempotency and lifecycle tests — **passed**.
-- Docker Compose CLI plugin was not installed in the environment, so Compose rendering could not be executed; container/Dockerfiles are present and remain unverified at runtime.
-- Pytest emitted a Starlette deprecation warning about the current `httpx` test client integration; tests pass. Revisit when updating the test-client dependency.
+- Database: SQLite Alembic `upgrade head` through revision `0011_publishing_media_asset` — **passed**.
+- Schema parity: Alembic `check` against current SQLAlchemy metadata — **passed**.
+- Compose: YAML parsed and service/shared media configuration assertions passed offline.
+- YouTube publishing: resumable upload and publish lifecycle tested using mocked HTTP transport/provider function; **no live upload was made**.
+- Media: MP4 top-level box validation, upload size/type handling, checksum deduplication, and rights-attestation flow tested.
+- Docker Compose runtime: **not verified**; the Compose plugin/daemon is not available in the environment. YAML parsing is not a container test.
+- External integrations: no real Google/Meta OAuth, YouTube API, Ollama model, or SMTP calls were made.
 
-## Required checks for Phase 1
+## Warning
 
-- Backend: health response shape, public settings only, comma-separated CORS configuration, DB readiness, and data persistence.
-- Frontend: production TypeScript/Vite build.
-- Runtime: API startup and health response.
-- Database: migration parity and reversible SQLite migration.
+Pytest reports one upstream `StarletteDeprecationWarning` because the current TestClient integration uses `httpx`. It does not fail the suite; revisit when compatible replacement dependencies are available.
+
+## Repeatable commands
+
+```sh
+.venv/bin/ruff check backend
+.venv/bin/pytest
+cd frontend && npm run build
+DATABASE_URL=sqlite:////tmp/trendora-check.sqlite3 .venv/bin/alembic -c backend/alembic.ini upgrade head
+DATABASE_URL=sqlite:////tmp/trendora-check.sqlite3 .venv/bin/alembic -c backend/alembic.ini check
+```

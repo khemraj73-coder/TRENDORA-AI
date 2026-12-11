@@ -1,7 +1,9 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from cryptography.fernet import Fernet, InvalidToken
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -11,8 +13,21 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./trendora.sqlite3"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5:7b"
-    jwt_secret: str = "development-only-change-before-production"
-    jwt_expiry_minutes: int = 60
+    jwt_secret: str = "development-only-change-before-production-please"
+    jwt_expiry_minutes: Annotated[int, Field(ge=5, le=1440)] = 60
+    token_encryption_key: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/v1/oauth/google/callback"
+    meta_client_id: str = ""
+    meta_client_secret: str = ""
+    meta_redirect_uri: str = "http://localhost:8000/api/v1/oauth/meta/callback"
+    meta_api_version: str = "v22.0"
+    youtube_data_api_key: str = ""
+    public_api_base_url: str = "http://localhost:8000"
+    trend_refresh_interval_minutes: Annotated[int, Field(ge=15, le=1440)] = 360
+    media_storage_path: Path = Path("./data")
+    max_video_upload_bytes: Annotated[int, Field(ge=1_000_000, le=2_000_000_000)] = 250_000_000
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
@@ -24,6 +39,21 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        if self.app_environment.lower() == "production":
+            if self.jwt_secret.startswith("development-only"):
+                raise ValueError("JWT_SECRET must be configured for production")
+            if len(self.jwt_secret) < 32:
+                raise ValueError("JWT_SECRET must contain at least 32 characters")
+            if not self.token_encryption_key:
+                raise ValueError("TOKEN_ENCRYPTION_KEY must be configured for production")
+            try:
+                Fernet(self.token_encryption_key.encode("ascii"))
+            except (ValueError, UnicodeEncodeError, InvalidToken) as exc:
+                raise ValueError("TOKEN_ENCRYPTION_KEY must be a valid Fernet key") from exc
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -1,33 +1,39 @@
 # Architecture
 
-## Current foundation
+## Current system
 
 ```text
-Browser (React + TypeScript + Vite + Tailwind)
-            │ HTTP / JSON, configurable API base URL
-            ▼
-FastAPI service (Pydantic settings, versioned /api/v1 routes)
-            ├── SQLAlchemy models and Alembic migrations
-            └── SQLite locally / PostgreSQL in production
+Browser (React + TypeScript + Vite)
+          │ JSON / multipart; bearer token
+          ▼
+FastAPI API ───── SQLAlchemy + Alembic ───── SQLite / PostgreSQL
+    ├── authentication, ownership and permission policies
+    ├── Google/Meta OAuth state and encrypted credential storage
+    ├── YouTube trends, Ollama content generation, publishing API
+    └── private media uploads ───── persistent local media volume
+
+APScheduler worker ───── periodic YouTube chart refresh
+Nginx ───── frontend static hosting and API proxy
 ```
 
-The browser is an untrusted client. Only public, non-secret settings may be exposed to it. Provider credentials and future OAuth tokens must remain server-side. The API has a configurable CORS allowlist, separate liveness/readiness endpoints, and does not embed credentials or pretend an integration is connected.
+The browser is untrusted. Provider credentials and OAuth tokens remain server-side. Authenticated API routes derive user scope from a bearer token. Content trends preserve measured inputs separately from heuristics. The media library isolates files by database owner and stores generated storage keys, not client paths.
 
-The initial persistence schema covers users and profiles, bounded agent task records, sourced trend observations, and user memory entries. Run Alembic migrations explicitly; application startup does not create or alter tables.
+## Provider and publishing boundaries
 
-## Target modular services
+- Google/Meta OAuth uses expiring, single-use state; token ciphertext is protected by `TOKEN_ENCRYPTION_KEY`.
+- YouTube uploads use the official resumable upload endpoint. The adapter streams the uploaded file and validates Google’s returned upload host.
+- Publishing requires an authorized account, a user-configured policy, emergency stop disabled, a user-owned media asset, and a user rights attestation.
+- A database uniqueness constraint prevents the same media asset from being submitted to one account twice. Ambiguous upload failures are marked and not automatically retried.
+- The scheduled worker currently refreshes sourced YouTube chart trends only; it does not process publishing jobs.
 
-- **API/application:** FastAPI routes and schemas; domain services own business rules.
-- **Persistence:** SQLAlchemy repositories and Alembic migrations; SQLite for local development and PostgreSQL for production.
-- **Orchestration:** validated, bounded agent task contracts; durable execution state, deadlines, logs, retries, and idempotency.
-- **Providers:** explicit adapters for LLMs, trend sources, SMTP, media, and official social APIs. Provider results preserve source/time/confidence and distinguish measured values from estimates.
-- **Workers:** separately scalable scheduler and video-rendering workers; resource-limited jobs and persistent task state.
-- **Web UI:** typed API client and reusable accessible components; unavailable provider data is shown as unavailable, not zero or fabricated.
+## Persistence
+
+SQLAlchemy models and migrations currently cover users/profiles, content strategies/scripts/storyboards, tasks/executions, trends/snapshots, memory rows, platform accounts, OAuth states/credentials, automation policies, media assets, and publishing jobs. SQLite is the local default; PostgreSQL is supported by configuration but not runtime-validated here. Apply migrations explicitly; application startup does not mutate schema.
+
+## Remaining architecture work
+
+Add a durable worker queue and render/publish execution lifecycle, bounded FFmpeg and TTS workers, object-storage abstraction, audit logs, provider analytics, notifications, and operational observability. The current media path is a local persistent volume, not cloud object storage. See `DEVELOPMENT_STATUS.md` for the verified completion matrix.
 
 ## Trust and safety boundaries
 
-Agents cannot run unrestricted system commands. Publishing requires user-authorized accounts and permissions. Autonomous operation must obey immutable user-configured limits and emergency stop. Media provenance and API terms must be recorded before production publishing.
-
-## Current limitations
-
-Authentication, agent execution, provider adapters, rendering, social publishing, scheduling, and analytics are not implemented. See the project plan for milestones.
+AI-generated assumptions are not user preferences or verified facts. No agent can execute unrestricted system commands. User policy cannot be changed by an AI agent. User attestation is not a substitute for an independent rights/licensing service. Platform API capabilities and quotas remain governed by their official terms and actual granted scopes.

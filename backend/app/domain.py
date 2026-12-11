@@ -1,22 +1,7 @@
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-
-
-class TrendCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    source: str = Field(min_length=1, max_length=80)
-    source_record_id: str | None = Field(default=None, max_length=256)
-    topic: str = Field(min_length=2, max_length=300)
-    category: str | None = Field(default=None, max_length=100)
-    source_url: str | None = Field(default=None, max_length=2048)
-    measured_data: dict[str, Any] = Field(default_factory=dict)
-    confidence_estimate: float | None = Field(default=None, ge=0, le=1)
-    opportunity_score_estimate: float | None = Field(default=None, ge=0, le=100)
-    observed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class StrategyCreate(BaseModel):
@@ -41,6 +26,32 @@ class ScriptCreate(BaseModel):
     hook: str = Field(min_length=2)
     narration: str = Field(min_length=2)
     duration_seconds: int = Field(gt=0, le=3600)
+
+
+class GenerateScriptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy_id: UUID
+    topic: str = Field(min_length=2, max_length=300)
+    language: str = Field(min_length=2, max_length=16)
+    duration_seconds: int = Field(default=45, gt=0, le=180)
+
+
+class GeneratedScene(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_seconds: int = Field(ge=0)
+    end_seconds: int = Field(gt=0)
+    visual_description: str = Field(min_length=2, max_length=500)
+    on_screen_text: str = Field(default="", max_length=180)
+
+
+class GeneratedScript(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hook: str = Field(min_length=2, max_length=500)
+    narration: str = Field(min_length=10, max_length=10000)
+    scenes: list[GeneratedScene] = Field(min_length=1, max_length=30)
 
 
 class StoryboardCreate(BaseModel):

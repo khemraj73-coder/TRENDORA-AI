@@ -1,12 +1,18 @@
-from datetime import UTC, datetime
+import hashlib
+import itertools
+import secrets
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated
-from uuid import UUID
+from urllib.parse import urlencode
+from uuid import UUID, uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from pydantic import ValidationError
+from sqlalchemy import func, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.agents import TASK_TRANSITIONS, TaskCreate, TaskTransition
@@ -19,17 +25,24 @@ from app.auth import (
     require_user,
     verify_password,
 )
+from app.automation import AutomationPolicyUpdate
 from app.config import get_settings
 from app.database import engine, get_db
 from app.domain import (
+    GeneratedScript,
+    GenerateScriptRequest,
     ScriptCreate,
     StoryboardCreate,
     StrategyCreate,
-    TrendCreate,
 )
+from app.media import RightsConfirmation
 from app.models import (
     AgentTask,
+    AutomationPolicy,
     ContentStrategy,
+    MediaAsset,
+    OAuthCredential,
+    OAuthState,
     PlatformAccount,
     PublishingJob,
     Script,
@@ -40,10 +53,12 @@ from app.models import (
 )
 from app.publishing import (
     PUBLISHING_TRANSITIONS,
-    PlatformAccountCreate,
     PublishingJobCreate,
     PublishingTransition,
 )
+from app.token_vault import TokenVault
+from app.trends import YouTubeTrendProvider, persist_youtube_observations
+from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
 
 settings = get_settings()
 
@@ -58,7 +73,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -90,7 +105,10 @@ def readiness() -> dict[str, str]:
 
 
 @app.post("/api/v1/ai/generate", tags=["ai"])
-async def generate_ai(payload: GenerateRequest) -> dict:
+async def generate_ai(
+    payload: GenerateRequest,
+    _user: Annotated[User, Depends(require_user)],
+) -> dict:
     adapter = OllamaAdapter(
         base_url=settings.ollama_base_url,
         model=settings.ollama_model,
@@ -125,7 +143,7 @@ def register(
         email=str(payload.email),
         display_name=payload.display_name,
         password_hash=hash_password(payload.password),
-        role="owner",
+        role="member",
         is_active=True,
     )
     db.add(user)
@@ -174,18 +192,369 @@ def current_user(user: Annotated[User, Depends(require_user)]) -> dict:
     }
 
 
+def create_oauth_authorization(platform: str, user: User, db: Session) -> dict:
+    state = secrets.token_urlsafe(32)
+    state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
+    if platform == "google":
+        client_id = settings.google_client_id
+        redirect_uri = settings.google_redirect_uri
+        auth_endpoint = "https://accounts.google.com/o/oauth2/v2/auth"
+        scopes = [
+            "https://www.googleapis.com/auth/youtube.upload",
+            "https://www.googleapis.com/auth/youtube.readonly",
+        ]
+        if not client_id or not settings.google_client_secret:
+            raise HTTPException(status_code=503, detail={"error": "google_oauth_not_configured"})
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": " ".join(scopes),
+            "state": state,
+            "access_type": "offline",
+            "prompt": "consent",
+        }
+    else:
+        client_id = settings.meta_client_id
+        redirect_uri = settings.meta_redirect_uri
+        auth_endpoint = f"https://www.facebook.com/{settings.meta_api_version}/dialog/oauth"
+        scopes = ["pages_show_list", "pages_read_engagement", "pages_manage_posts"]
+        if not client_id or not settings.meta_client_secret:
+            raise HTTPException(status_code=503, detail={"error": "meta_oauth_not_configured"})
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": ",".join(scopes),
+            "state": state,
+        }
+
+    db.add(
+        OAuthState(
+            state_hash=state_hash,
+            user_id=user.id,
+            platform=platform,
+            redirect_uri=redirect_uri,
+            expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        )
+    )
+    db.commit()
+    return {"authorization_url": f"{auth_endpoint}?{urlencode(params)}", "expires_in": 600}
+
+
+def consume_oauth_state(platform: str, state: str, db: Session) -> OAuthState:
+    state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
+    oauth_state = db.get(OAuthState, state_hash)
+    if not oauth_state or oauth_state.platform != platform:
+        raise HTTPException(status_code=400, detail={"error": "invalid_oauth_state"})
+    expiration = oauth_state.expires_at
+    if expiration.tzinfo is None:
+        expiration = expiration.replace(tzinfo=UTC)
+    if expiration <= datetime.now(UTC):
+        db.delete(oauth_state)
+        db.commit()
+        raise HTTPException(status_code=400, detail={"error": "expired_oauth_state"})
+    db.delete(oauth_state)
+    db.commit()
+    return oauth_state
+
+
+@app.get("/api/v1/oauth/google/start", tags=["oauth"])
+def google_oauth_start(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    return create_oauth_authorization("google", user, db)
+
+
+@app.get("/api/v1/oauth/meta/start", tags=["oauth"])
+def meta_oauth_start(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    return create_oauth_authorization("meta", user, db)
+
+
+@app.get("/api/v1/oauth/google/callback", tags=["oauth"])
+async def google_oauth_callback(
+    code: str,
+    state: str,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    try:
+        vault = TokenVault()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail={"error": "token_encryption_not_configured"}) from exc
+    oauth_state = consume_oauth_state("google", state, db)
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            token_response = await client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": settings.google_client_id,
+                    "client_secret": settings.google_client_secret,
+                    "redirect_uri": oauth_state.redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+            token_response.raise_for_status()
+            token_data = token_response.json()
+            access_token = token_data["access_token"]
+            channels_response = await client.get(
+                "https://www.googleapis.com/youtube/v3/channels",
+                params={"part": "id,snippet", "mine": "true"},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            channels_response.raise_for_status()
+            channels = channels_response.json().get("items", [])
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail={"error": "google_oauth_exchange_failed"}) from exc
+
+    if not channels:
+        raise HTTPException(status_code=422, detail={"error": "no_youtube_channel_available"})
+    granted_scopes = set(token_data.get("scope", "").split())
+    upload_scope = "https://www.googleapis.com/auth/youtube.upload"
+    if upload_scope not in granted_scopes:
+        raise HTTPException(status_code=403, detail={"error": "youtube_upload_scope_not_granted"})
+    connected = []
+    for channel in channels:
+        channel_id = channel["id"]
+        channel_name = channel.get("snippet", {}).get("title", channel_id)
+        account = (
+            db.query(PlatformAccount)
+            .filter(
+                PlatformAccount.user_id == oauth_state.user_id,
+                PlatformAccount.platform == "youtube",
+                PlatformAccount.external_account_id == channel_id,
+            )
+            .first()
+        )
+        if not account:
+            account = PlatformAccount(
+                user_id=oauth_state.user_id,
+                platform="youtube",
+                external_account_id=channel_id,
+                display_name=channel_name,
+                status="authorized",
+                authorized_scopes=sorted(granted_scopes),
+            )
+            db.add(account)
+            db.flush()
+        else:
+            account.display_name = channel_name
+            account.status = "authorized"
+            account.authorized_scopes = sorted(granted_scopes)
+        credential = (
+            db.query(OAuthCredential)
+            .filter(OAuthCredential.platform_account_id == account.id)
+            .first()
+        )
+        expires_in = token_data.get("expires_in")
+        credential_values = {
+            "encrypted_access_token": vault.encrypt(access_token),
+            "encrypted_refresh_token": vault.encrypt(token_data["refresh_token"])
+            if token_data.get("refresh_token")
+            else (credential.encrypted_refresh_token if credential else None),
+            "token_expires_at": datetime.now(UTC) + timedelta(seconds=int(expires_in))
+            if expires_in
+            else None,
+        }
+        if credential:
+            for key, value in credential_values.items():
+                setattr(credential, key, value)
+        else:
+            db.add(OAuthCredential(platform_account_id=account.id, **credential_values))
+        connected.append({"id": str(account.id), "display_name": account.display_name})
+    db.commit()
+    return {"status": "connected", "platform": "youtube", "channels": connected}
+
+
+@app.get("/api/v1/oauth/meta/callback", tags=["oauth"])
+async def meta_oauth_callback(
+    code: str,
+    state: str,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    try:
+        vault = TokenVault()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail={"error": "token_encryption_not_configured"}) from exc
+    oauth_state = consume_oauth_state("meta", state, db)
+    token_endpoint = f"https://graph.facebook.com/{settings.meta_api_version}/oauth/access_token"
+    graph_base = f"https://graph.facebook.com/{settings.meta_api_version}"
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            token_response = await client.get(
+                token_endpoint,
+                params={
+                    "client_id": settings.meta_client_id,
+                    "client_secret": settings.meta_client_secret,
+                    "redirect_uri": oauth_state.redirect_uri,
+                    "code": code,
+                },
+            )
+            token_response.raise_for_status()
+            token_data = token_response.json()
+            pages_response = await client.get(
+                f"{graph_base}/me/accounts",
+                params={
+                    "fields": "id,name,access_token,tasks",
+                    "access_token": token_data["access_token"],
+                },
+            )
+            pages_response.raise_for_status()
+            pages = pages_response.json().get("data", [])
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail={"error": "meta_oauth_exchange_failed"}) from exc
+
+    connected = []
+    for page in pages:
+        page_id = page["id"]
+        page_name = page.get("name", page_id)
+        account = (
+            db.query(PlatformAccount)
+            .filter(
+                PlatformAccount.user_id == oauth_state.user_id,
+                PlatformAccount.platform == "facebook",
+                PlatformAccount.external_account_id == page_id,
+            )
+            .first()
+        )
+        if not account:
+            account = PlatformAccount(
+                user_id=oauth_state.user_id,
+                platform="facebook",
+                external_account_id=page_id,
+                display_name=page_name,
+                status="authorized",
+                authorized_scopes=["pages_show_list", "pages_read_engagement", "pages_manage_posts"],
+            )
+            db.add(account)
+            db.flush()
+        else:
+            account.display_name = page_name
+            account.status = "authorized"
+            account.authorized_scopes = [
+                "pages_show_list",
+                "pages_read_engagement",
+                "pages_manage_posts",
+            ]
+        credential = (
+            db.query(OAuthCredential)
+            .filter(OAuthCredential.platform_account_id == account.id)
+            .first()
+        )
+        encrypted_access_token = vault.encrypt(page["access_token"])
+        if credential:
+            credential.encrypted_access_token = encrypted_access_token
+            credential.encrypted_refresh_token = None
+            credential.token_expires_at = None
+        else:
+            db.add(
+                OAuthCredential(
+                    platform_account_id=account.id,
+                    encrypted_access_token=encrypted_access_token,
+                )
+            )
+        connected.append({"id": str(account.id), "display_name": account.display_name})
+    db.commit()
+    return {"status": "connected", "platform": "facebook", "pages": connected}
+
+
+def get_or_create_policy(user_id: UUID, db: Session) -> AutomationPolicy:
+    policy = db.get(AutomationPolicy, user_id)
+    if not policy:
+        policy = AutomationPolicy(
+            user_id=user_id,
+            mode="manual",
+            allowed_platforms=[],
+            allowed_topics=[],
+            restricted_topics=[],
+            daily_publish_limit=1,
+            max_resource_units=1000,
+            emergency_stop=True,
+        )
+        db.add(policy)
+        db.commit()
+        db.refresh(policy)
+    return policy
+
+
+def serialize_policy(policy: AutomationPolicy) -> dict:
+    return {
+        "user_id": str(policy.user_id),
+        "mode": policy.mode,
+        "allowed_platforms": policy.allowed_platforms,
+        "allowed_topics": policy.allowed_topics,
+        "restricted_topics": policy.restricted_topics,
+        "daily_publish_limit": policy.daily_publish_limit,
+        "max_resource_units": policy.max_resource_units,
+        "emergency_stop": policy.emergency_stop,
+        "updated_at": policy.updated_at.isoformat(),
+    }
+
+
+def enforce_content_topic_policy(policy: AutomationPolicy, content_text: str) -> None:
+    normalized_text = content_text.casefold()
+    if any(term.casefold() in normalized_text for term in policy.restricted_topics):
+        raise HTTPException(status_code=422, detail={"error": "restricted_topic"})
+    if policy.allowed_topics and not any(
+        term.casefold() in normalized_text for term in policy.allowed_topics
+    ):
+        raise HTTPException(status_code=403, detail={"error": "topic_not_allowlisted"})
+
+
+@app.get("/api/v1/automation/policy", tags=["automation"])
+def read_automation_policy(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    return serialize_policy(get_or_create_policy(user.id, db))
+
+
+@app.put("/api/v1/automation/policy", tags=["automation"])
+def update_automation_policy(
+    payload: AutomationPolicyUpdate,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    policy = get_or_create_policy(user.id, db)
+    for field, value in payload.model_dump().items():
+        setattr(policy, field, value)
+    db.commit()
+    db.refresh(policy)
+    return serialize_policy(policy)
+
+
+@app.post("/api/v1/automation/emergency-stop", tags=["automation"])
+def trigger_emergency_stop(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    policy = get_or_create_policy(user.id, db)
+    policy.emergency_stop = True
+    db.query(PublishingJob).filter(
+        PublishingJob.user_id == user.id,
+        PublishingJob.status.in_(("draft", "needs_approval", "queued")),
+    ).update({"status": "cancelled"}, synchronize_session=False)
+    db.commit()
+    return {"emergency_stop": True}
+
+
 @app.post("/api/v1/tasks", tags=["agents"], status_code=201)
 def create_task(
     payload: TaskCreate,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
     try:
         task_type = payload.validated_task_type()
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"error": str(exc)}) from exc
 
-    if not db.get(User, payload.user_id):
-        raise HTTPException(status_code=404, detail={"error": "user_not_found"})
+    if payload.user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
 
     if payload.idempotency_key:
         existing = db.query(AgentTask).filter(
@@ -213,13 +582,15 @@ def create_task(
 @app.get("/api/v1/tasks", tags=["agents"])
 def list_tasks(
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
     user_id: Annotated[UUID | None, Query()] = None,
     status: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[dict]:
     query = db.query(AgentTask)
-    if user_id:
-        query = query.filter(AgentTask.user_id == user_id)
+    if user_id and user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
+    query = query.filter(AgentTask.user_id == user.id)
     if status:
         query = query.filter(AgentTask.status == status)
     tasks = query.order_by(AgentTask.created_at.desc()).limit(limit).all()
@@ -230,9 +601,10 @@ def list_tasks(
 def get_task(
     task_id: UUID,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
     task = db.get(AgentTask, task_id)
-    if not task:
+    if not task or task.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "task_not_found"})
     return serialize_task(db, task)
 
@@ -242,9 +614,10 @@ def transition_task(
     task_id: UUID,
     payload: TaskTransition,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
     task = db.get(AgentTask, task_id)
-    if not task:
+    if not task or task.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "task_not_found"})
 
     if payload.status not in TASK_TRANSITIONS.get(task.status, set()):
@@ -258,7 +631,7 @@ def transition_task(
         )
 
     task.status = payload.status
-    task.attempts = task.attempts + 1 if payload.status in {"running", "failed"} else task.attempts
+    task.attempts = task.attempts + 1 if payload.status == "running" else task.attempts
     if payload.status == "running" and task.deadline:
         if task.deadline.tzinfo is None:
             deadline = task.deadline.replace(tzinfo=UTC)
@@ -283,44 +656,52 @@ def transition_task(
     return serialize_task(db, task)
 
 
-@app.post("/api/v1/trends", tags=["trends"], status_code=201)
-def create_trend(
-    payload: TrendCreate,
-    db: Annotated[Session, Depends(get_db)],
-) -> dict:
-    trend = TrendRecord(
-        source=payload.source,
-        source_record_id=payload.source_record_id,
-        topic=payload.topic,
-        category=payload.category,
-        source_url=payload.source_url,
-        measured_data=payload.measured_data,
-        confidence_estimate=payload.confidence_estimate,
-        opportunity_score_estimate=payload.opportunity_score_estimate,
-        observed_at=payload.observed_at,
-    )
-    db.add(trend)
-    db.commit()
-    db.refresh(trend)
-    return serialize_trend(trend)
-
-
 @app.get("/api/v1/trends", tags=["trends"])
 def list_trends(
     db: Annotated[Session, Depends(get_db)],
+    _user: Annotated[User, Depends(require_user)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[dict]:
     trends = db.query(TrendRecord).order_by(TrendRecord.observed_at.desc()).limit(limit).all()
     return [serialize_trend(trend) for trend in trends]
 
 
+@app.post("/api/v1/trends/discover/youtube", tags=["trends"])
+async def discover_youtube_trends(
+    user: Annotated[User, Depends(require_user)],
+    db: Annotated[Session, Depends(get_db)],
+    region_code: Annotated[str, Query(pattern=r"^[A-Z]{2}$")] = "US",
+) -> dict:
+    del user
+    if not settings.youtube_data_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "youtube_data_api_not_configured"},
+        )
+    try:
+        provider = YouTubeTrendProvider(settings.youtube_data_api_key)
+        videos = await provider.discover(region_code)
+    except httpx.ConnectError as exc:
+        raise HTTPException(status_code=503, detail={"error": "youtube_api_unavailable"}) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail={"error": "youtube_api_timeout"}) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"error": "youtube_api_request_failed", "status": exc.response.status_code},
+        ) from exc
+
+    return persist_youtube_observations(db, videos, region_code)
+
+
 @app.post("/api/v1/strategies", tags=["content"], status_code=201)
 def create_strategy(
     payload: StrategyCreate,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
-    if not db.get(User, payload.user_id):
-        raise HTTPException(status_code=404, detail={"error": "user_not_found"})
+    if payload.user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
     strategy = ContentStrategy(
         user_id=payload.user_id,
         title=payload.title,
@@ -340,11 +721,13 @@ def create_strategy(
 @app.get("/api/v1/strategies", tags=["content"])
 def list_strategies(
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
     user_id: Annotated[UUID | None, Query()] = None,
 ) -> list[dict]:
+    if user_id and user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
     query = db.query(ContentStrategy)
-    if user_id:
-        query = query.filter(ContentStrategy.user_id == user_id)
+    query = query.filter(ContentStrategy.user_id == user.id)
     return [serialize_strategy(strategy) for strategy in query.order_by(ContentStrategy.created_at.desc()).all()]
 
 
@@ -352,11 +735,14 @@ def list_strategies(
 def create_script(
     payload: ScriptCreate,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
-    if not db.get(User, payload.user_id):
-        raise HTTPException(status_code=404, detail={"error": "user_not_found"})
-    if payload.strategy_id and not db.get(ContentStrategy, payload.strategy_id):
-        raise HTTPException(status_code=404, detail={"error": "strategy_not_found"})
+    if payload.user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
+    if payload.strategy_id:
+        strategy = db.get(ContentStrategy, payload.strategy_id)
+        if not strategy or strategy.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "strategy_not_found"})
     script = Script(
         user_id=payload.user_id,
         strategy_id=payload.strategy_id,
@@ -372,12 +758,110 @@ def create_script(
     return serialize_script(script)
 
 
+@app.post("/api/v1/scripts/generate", tags=["content"], status_code=201)
+async def generate_script(
+    payload: GenerateScriptRequest,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    strategy = db.get(ContentStrategy, payload.strategy_id)
+    if not strategy or strategy.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "strategy_not_found"})
+
+    policy = get_or_create_policy(user.id, db)
+    enforce_content_topic_policy(policy, payload.topic)
+    restrictions = list(dict.fromkeys((strategy.restrictions or []) + policy.restricted_topics))
+    system_prompt = (
+        "You are TRENDORA AI's careful short-form script writer. Create original content. "
+        "Do not invent factual claims or pretend you researched sources. State uncertainty "
+        "where needed. Follow the user's restrictions. Return only JSON matching the schema."
+    )
+    prompt = (
+        f"Write a {payload.duration_seconds}-second vertical-video script in {payload.language}.\n"
+        f"Topic: {payload.topic}\n"
+        f"Audience and objective: {strategy.objective}\n"
+        f"Content categories: {', '.join(strategy.categories)}\n"
+        f"Restricted topics: {', '.join(restrictions)}\n"
+        "Create a concise hook, spoken narration, and timed storyboard scenes. "
+        "Scene intervals must be sequential, start at zero, and end at the requested duration."
+    )
+    adapter = OllamaAdapter(settings.ollama_base_url, settings.ollama_model)
+    try:
+        generated = await adapter.generate(
+            GenerateRequest(
+                system=system_prompt,
+                prompt=prompt,
+                format=GeneratedScript.model_json_schema(),
+                temperature=0.5,
+            )
+        )
+    except httpx.ConnectError as exc:
+        raise HTTPException(status_code=503, detail={"error": "ollama_unavailable"}) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail={"error": "ollama_generation_timeout"}) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"error": "ollama_generation_failed", "status": exc.response.status_code},
+        ) from exc
+
+    try:
+        result = GeneratedScript.model_validate_json(generated["response"])
+    except (ValidationError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=502, detail={"error": "invalid_model_output"}) from exc
+
+    ordered_scenes = sorted(result.scenes, key=lambda scene: scene.start_seconds)
+    if (
+        ordered_scenes[0].start_seconds != 0
+        or ordered_scenes[-1].end_seconds != payload.duration_seconds
+        or any(scene.end_seconds <= scene.start_seconds for scene in ordered_scenes)
+        or any(
+            current.start_seconds != previous.end_seconds
+            for previous, current in itertools.pairwise(ordered_scenes)
+        )
+    ):
+        raise HTTPException(status_code=502, detail={"error": "invalid_storyboard_timing"})
+
+    generated_text = f"{result.hook}\n{result.narration}".casefold()
+    if any(restriction.casefold() in generated_text for restriction in restrictions):
+        raise HTTPException(status_code=422, detail={"error": "generated_content_violates_restrictions"})
+
+    script = Script(
+        user_id=user.id,
+        strategy_id=strategy.id,
+        topic=payload.topic,
+        language=payload.language,
+        hook=result.hook,
+        narration=result.narration,
+        duration_seconds=payload.duration_seconds,
+    )
+    db.add(script)
+    db.flush()
+    storyboard = Storyboard(
+        script_id=script.id,
+        scenes=[scene.model_dump() for scene in ordered_scenes],
+    )
+    db.add(storyboard)
+    db.commit()
+    db.refresh(script)
+    db.refresh(storyboard)
+    return {
+        "script": serialize_script(script),
+        "storyboard": serialize_storyboard(storyboard),
+        "model": generated.get("model", settings.ollama_model),
+        "fact_check_status": "pending",
+        "copyright_status": "pending",
+    }
+
+
 @app.post("/api/v1/storyboards", tags=["content"], status_code=201)
 def create_storyboard(
     payload: StoryboardCreate,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
-    if not db.get(Script, payload.script_id):
+    script = db.get(Script, payload.script_id)
+    if not script or script.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "script_not_found"})
     existing = db.query(Storyboard).filter(Storyboard.script_id == payload.script_id).first()
     if existing:
@@ -450,45 +934,159 @@ def serialize_storyboard(storyboard: Storyboard) -> dict:
     }
 
 
-@app.post("/api/v1/platform-accounts", tags=["publishing"], status_code=201)
-def create_platform_account(
-    payload: PlatformAccountCreate,
-    db: Annotated[Session, Depends(get_db)],
-) -> dict:
-    if not db.get(User, payload.user_id):
-        raise HTTPException(status_code=404, detail={"error": "user_not_found"})
-    account = PlatformAccount(
-        user_id=payload.user_id,
-        platform=payload.platform,
-        external_account_id=payload.external_account_id,
-        display_name=payload.display_name,
-        status=payload.status,
-        authorized_scopes=payload.authorized_scopes,
-    )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
-    return serialize_platform_account(account)
-
-
 @app.get("/api/v1/platform-accounts", tags=["publishing"])
 def list_platform_accounts(
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
     user_id: Annotated[UUID | None, Query()] = None,
 ) -> list[dict]:
     query = db.query(PlatformAccount)
-    if user_id:
-        query = query.filter(PlatformAccount.user_id == user_id)
+    if user_id and user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
+    query = query.filter(PlatformAccount.user_id == user.id)
     return [serialize_platform_account(account) for account in query.order_by(PlatformAccount.created_at.desc()).all()]
+
+
+@app.post("/api/v1/platform-accounts/{account_id}/disconnect", tags=["publishing"])
+def disconnect_platform_account(
+    account_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    account = db.get(PlatformAccount, account_id)
+    if not account or account.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "platform_account_not_found"})
+    credential = (
+        db.query(OAuthCredential)
+        .filter(OAuthCredential.platform_account_id == account.id)
+        .first()
+    )
+    if credential:
+        db.delete(credential)
+    account.status = "disconnected"
+    db.query(PublishingJob).filter(
+        PublishingJob.platform_account_id == account.id,
+        PublishingJob.status.in_(("draft", "needs_approval", "queued")),
+    ).update({"status": "cancelled"}, synchronize_session=False)
+    db.commit()
+    return {"id": str(account.id), "status": "disconnected"}
+
+
+@app.post("/api/v1/media-assets", tags=["media"], status_code=201)
+async def upload_video_asset(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+    video: Annotated[UploadFile, File()],
+) -> dict:
+    filename = Path(video.filename or "").name.strip()
+    if not filename or len(filename) > 255 or Path(filename).suffix.lower() != ".mp4":
+        raise HTTPException(status_code=415, detail={"error": "mp4_file_required"})
+    if video.content_type not in {"video/mp4", "application/mp4", "application/octet-stream"}:
+        raise HTTPException(status_code=415, detail={"error": "unsupported_media_type"})
+
+    storage_dir = settings.media_storage_path / "media"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    asset_id = uuid4()
+    storage_key = f"media/{asset_id}.mp4"
+    destination = settings.media_storage_path / storage_key
+    temp_path = destination.with_suffix(".uploading")
+    digest = hashlib.sha256()
+    size = 0
+    header = b""
+    try:
+        with temp_path.open("wb") as target:
+            while chunk := await video.read(1024 * 1024):
+                size += len(chunk)
+                if size > settings.max_video_upload_bytes:
+                    raise HTTPException(status_code=413, detail={"error": "video_too_large"})
+                if len(header) < 12:
+                    header += chunk[: 12 - len(header)]
+                digest.update(chunk)
+                target.write(chunk)
+        if size < 12 or header[4:8] != b"ftyp":
+            raise HTTPException(status_code=415, detail={"error": "invalid_mp4_container"})
+        if not has_required_mp4_boxes(temp_path):
+            raise HTTPException(status_code=415, detail={"error": "invalid_mp4_structure"})
+        if db.query(MediaAsset.id).filter(
+            MediaAsset.user_id == user.id,
+            MediaAsset.sha256 == digest.hexdigest(),
+        ).first():
+            raise HTTPException(status_code=409, detail={"error": "duplicate_media_asset"})
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.replace(destination)
+        asset = MediaAsset(
+            id=asset_id,
+            user_id=user.id,
+            original_filename=filename,
+            content_type="video/mp4",
+            size_bytes=size,
+            sha256=digest.hexdigest(),
+            storage_key=storage_key,
+        )
+        db.add(asset)
+        db.commit()
+        db.refresh(asset)
+        return serialize_media_asset(asset)
+    except HTTPException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    except SQLAlchemyError as exc:
+        db.rollback()
+        destination.unlink(missing_ok=True)
+        temp_path.unlink(missing_ok=True)
+        if "uq_media_asset_user_checksum" in str(exc) or "media_assets.user_id, media_assets.sha256" in str(exc):
+            raise HTTPException(status_code=409, detail={"error": "duplicate_media_asset"}) from exc
+        raise HTTPException(status_code=500, detail={"error": "media_asset_persistence_failed"}) from exc
+    finally:
+        await video.close()
+
+
+@app.get("/api/v1/media-assets", tags=["media"])
+def list_video_assets(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[dict]:
+    assets = (
+        db.query(MediaAsset)
+        .filter(MediaAsset.user_id == user.id)
+        .order_by(MediaAsset.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [serialize_media_asset(asset) for asset in assets]
+
+
+@app.post("/api/v1/media-assets/{asset_id}/rights-confirmation", tags=["media"])
+def confirm_media_rights(
+    asset_id: UUID,
+    payload: RightsConfirmation,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    asset = db.get(MediaAsset, asset_id)
+    if not asset or asset.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
+    if not payload.confirmed:
+        raise HTTPException(status_code=422, detail={"error": "rights_confirmation_required"})
+    asset.rights_status = "user_confirmed"
+    asset.rights_note = payload.license_note.strip()
+    db.commit()
+    db.refresh(asset)
+    return serialize_media_asset(asset)
 
 
 @app.post("/api/v1/publishing/jobs", tags=["publishing"], status_code=201)
 def create_publishing_job(
     payload: PublishingJobCreate,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
+    if payload.user_id != user.id:
+        raise HTTPException(status_code=403, detail={"error": "user_scope_mismatch"})
     existing = db.query(PublishingJob).filter(
-        PublishingJob.idempotency_key == payload.idempotency_key
+        PublishingJob.user_id == user.id,
+        PublishingJob.idempotency_key == payload.idempotency_key,
     ).first()
     if existing:
         return serialize_publishing_job(existing)
@@ -503,20 +1101,87 @@ def create_publishing_job(
     if account.status not in {"connected", "authorized"}:
         raise HTTPException(status_code=409, detail={"error": "platform_account_not_authorized"})
 
+    policy = get_or_create_policy(user.id, db)
+    if policy.emergency_stop:
+        raise HTTPException(status_code=423, detail={"error": "emergency_stop_enabled"})
+    if payload.platform not in policy.allowed_platforms:
+        raise HTTPException(status_code=403, detail={"error": "platform_not_allowed"})
+    content_text = " ".join(
+        str(value) for value in payload.payload.values() if isinstance(value, str)
+    )
+    enforce_content_topic_policy(policy, content_text)
+    day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+    day_count = (
+        db.query(PublishingJob)
+        .filter(
+            PublishingJob.user_id == user.id,
+            PublishingJob.status.in_(("queued", "publishing", "succeeded")),
+            func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at) >= day_start,
+            func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at) < day_end,
+        )
+        .count()
+    )
+    if day_count >= policy.daily_publish_limit:
+        raise HTTPException(status_code=429, detail={"error": "daily_publish_limit_reached"})
+
+    initial_status = {
+        "manual": "draft",
+        "assisted": "needs_approval",
+        "autonomous": "queued",
+    }[policy.mode]
+    media_asset_id = None
+    requested_asset = payload.payload.get("video_asset_id")
+    if requested_asset is not None:
+        try:
+            media_asset_id = UUID(str(requested_asset))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail={"error": "invalid_video_asset_id"}) from exc
+        asset = db.get(MediaAsset, media_asset_id)
+        if not asset or asset.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
+    if payload.script_id:
+        script = db.get(Script, payload.script_id)
+        if not script or script.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "script_not_found"})
     job = PublishingJob(
         user_id=payload.user_id,
         platform_account_id=payload.platform_account_id,
         script_id=payload.script_id,
+        media_asset_id=media_asset_id,
         platform=payload.platform,
-        status="draft",
+        status=initial_status,
         payload=payload.payload,
         idempotency_key=payload.idempotency_key,
         scheduled_at=payload.scheduled_at,
     )
     db.add(job)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "video_already_queued_or_published_for_account"},
+        ) from exc
     db.refresh(job)
     return serialize_publishing_job(job)
+
+
+@app.get("/api/v1/publishing/jobs", tags=["publishing"])
+def list_publishing_jobs(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[dict]:
+    jobs = (
+        db.query(PublishingJob)
+        .filter(PublishingJob.user_id == user.id)
+        .order_by(PublishingJob.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [serialize_publishing_job(job) for job in jobs]
 
 
 @app.post("/api/v1/publishing/jobs/{job_id}/transition", tags=["publishing"])
@@ -524,9 +1189,10 @@ def transition_publishing_job(
     job_id: UUID,
     payload: PublishingTransition,
     db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
 ) -> dict:
     job = db.get(PublishingJob, job_id)
-    if not job:
+    if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "publishing_job_not_found"})
     if payload.status not in PUBLISHING_TRANSITIONS.get(job.status, set()):
         raise HTTPException(
@@ -537,6 +1203,41 @@ def transition_publishing_job(
                 "to": payload.status,
             },
         )
+    if payload.status in {"publishing", "succeeded", "failed"}:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "provider_worker_transition_required"},
+        )
+    if (
+        payload.status == "queued"
+        and job.status == "failed"
+        and job.error_data
+        and job.error_data.get("delivery_uncertain")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "provider_delivery_requires_manual_review"},
+        )
+    if payload.status == "queued":
+        policy = get_or_create_policy(user.id, db)
+        if policy.emergency_stop:
+            raise HTTPException(status_code=423, detail={"error": "emergency_stop_enabled"})
+        if job.platform not in policy.allowed_platforms:
+            raise HTTPException(status_code=403, detail={"error": "platform_not_allowed"})
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        day_count = (
+            db.query(PublishingJob)
+            .filter(
+                PublishingJob.user_id == user.id,
+                PublishingJob.status.in_(("queued", "publishing", "succeeded")),
+                func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at) >= day_start,
+                func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at) < day_end,
+            )
+            .count()
+        )
+        if day_count >= policy.daily_publish_limit:
+            raise HTTPException(status_code=429, detail={"error": "daily_publish_limit_reached"})
     job.status = payload.status
     if payload.external_post_id:
         job.external_post_id = payload.external_post_id
@@ -544,6 +1245,158 @@ def transition_publishing_job(
         job.error_data = payload.error_data
     if payload.status == "succeeded":
         job.published_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(job)
+    return serialize_publishing_job(job)
+
+
+@app.post("/api/v1/publishing/jobs/{job_id}/publish", tags=["publishing"])
+async def publish_video_now(
+    job_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    job = db.get(PublishingJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "publishing_job_not_found"})
+    if job.status != "queued":
+        raise HTTPException(status_code=409, detail={"error": "publishing_job_not_queued"})
+    if job.platform != "youtube":
+        raise HTTPException(status_code=501, detail={"error": "facebook_publisher_not_implemented"})
+    if job.scheduled_at and job.scheduled_at > datetime.now(UTC):
+        raise HTTPException(status_code=409, detail={"error": "publishing_job_scheduled_for_future"})
+
+    account = db.get(PlatformAccount, job.platform_account_id)
+    if not account or account.user_id != user.id or account.status != "authorized":
+        raise HTTPException(status_code=409, detail={"error": "youtube_account_not_authorized"})
+    if "https://www.googleapis.com/auth/youtube.upload" not in account.authorized_scopes:
+        raise HTTPException(status_code=403, detail={"error": "youtube_upload_scope_required"})
+    policy = get_or_create_policy(user.id, db)
+    if policy.emergency_stop:
+        raise HTTPException(status_code=423, detail={"error": "emergency_stop_enabled"})
+    if "youtube" not in policy.allowed_platforms:
+        raise HTTPException(status_code=403, detail={"error": "platform_not_allowed"})
+    publish_day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    other_jobs_today = (
+        db.query(PublishingJob)
+        .filter(
+            PublishingJob.user_id == user.id,
+            PublishingJob.id != job.id,
+            PublishingJob.status.in_(("queued", "publishing", "succeeded")),
+            func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at) >= publish_day_start,
+            func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at)
+            < publish_day_start + timedelta(days=1),
+        )
+        .count()
+    )
+    if other_jobs_today >= policy.daily_publish_limit:
+        raise HTTPException(status_code=429, detail={"error": "daily_publish_limit_reached"})
+    content_parts = [
+        value for value in job.payload.values() if isinstance(value, str)
+    ]
+    if job.script_id:
+        script = db.get(Script, job.script_id)
+        if not script or script.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "script_not_found"})
+        content_parts.append(script.topic)
+    enforce_content_topic_policy(policy, " ".join(content_parts))
+
+    try:
+        asset_id = UUID(str(job.payload["video_asset_id"]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail={"error": "video_asset_required"}) from exc
+    asset = db.get(MediaAsset, asset_id)
+    if not asset or asset.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
+    if asset.rights_status != "user_confirmed":
+        raise HTTPException(status_code=403, detail={"error": "media_rights_confirmation_required"})
+    if job.media_asset_id and job.media_asset_id != asset.id:
+        raise HTTPException(status_code=409, detail={"error": "publishing_job_asset_mismatch"})
+
+    credential = (
+        db.query(OAuthCredential)
+        .filter(OAuthCredential.platform_account_id == account.id)
+        .first()
+    )
+    if not credential:
+        raise HTTPException(status_code=409, detail={"error": "youtube_credentials_unavailable"})
+    try:
+        vault = TokenVault()
+        access_token = vault.decrypt(credential.encrypted_access_token)
+        expiration = credential.token_expires_at
+        if expiration and expiration.tzinfo is None:
+            expiration = expiration.replace(tzinfo=UTC)
+        if expiration and expiration <= datetime.now(UTC) + timedelta(seconds=60):
+            if not credential.encrypted_refresh_token:
+                account.status = "expired"
+                db.commit()
+                raise HTTPException(status_code=409, detail={"error": "youtube_authorization_expired"})
+            refresh_token = vault.decrypt(credential.encrypted_refresh_token)
+            async with httpx.AsyncClient(timeout=20) as client:
+                access_token, expires_in = await refresh_access_token(
+                    refresh_token,
+                    settings.google_client_id,
+                    settings.google_client_secret,
+                    client,
+                )
+            credential.encrypted_access_token = vault.encrypt(access_token)
+            credential.token_expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
+            credential.updated_at = datetime.now(UTC)
+            db.commit()
+    except HTTPException:
+        raise
+    except (ValueError, YouTubePublishError) as exc:
+        raise HTTPException(status_code=503, detail={"error": "youtube_authorization_unavailable"}) from exc
+
+    asset_root = settings.media_storage_path.resolve()
+    video_path = (asset_root / asset.storage_key).resolve()
+    if not video_path.is_relative_to(asset_root) or not video_path.is_file():
+        raise HTTPException(status_code=409, detail={"error": "media_asset_unavailable"})
+
+    try:
+        transition = db.execute(
+            update(PublishingJob)
+            .where(
+                PublishingJob.id == job.id,
+                PublishingJob.status == "queued",
+            )
+            .values(status="publishing", media_asset_id=asset.id)
+        )
+        if transition.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail={"error": "publishing_job_not_queued"})
+        db.commit()
+        db.expire(job)
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={"error": "media_already_published_to_account"}) from exc
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10)) as client:
+            upload_metadata = dict(job.payload)
+            upload_metadata.pop("video_asset_id", None)
+            if not job.scheduled_at or job.scheduled_at <= datetime.now(UTC):
+                upload_metadata.pop("publish_at", None)
+            external_id = await upload_video(access_token, video_path, upload_metadata, client)
+    except YouTubePublishError as exc:
+        job = db.get(PublishingJob, job_id)
+        if job:
+            job.status = "failed"
+            job.error_data = {
+                "code": exc.code,
+                "delivery_uncertain": exc.code == "youtube_upload_failed",
+            }
+            db.commit()
+        raise HTTPException(status_code=502, detail={"error": exc.code}) from exc
+
+    job = db.get(PublishingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=409, detail={"error": "publishing_job_state_lost"})
+    job.status = "succeeded"
+    job.external_post_id = external_id
+    job.published_at = datetime.now(UTC)
     db.commit()
     db.refresh(job)
     return serialize_publishing_job(job)
@@ -568,6 +1421,7 @@ def serialize_publishing_job(job: PublishingJob) -> dict:
         "user_id": str(job.user_id),
         "platform_account_id": str(job.platform_account_id),
         "script_id": str(job.script_id) if job.script_id else None,
+        "media_asset_id": str(job.media_asset_id) if job.media_asset_id else None,
         "platform": job.platform,
         "status": job.status,
         "payload": job.payload,
@@ -578,6 +1432,46 @@ def serialize_publishing_job(job: PublishingJob) -> dict:
         "published_at": job.published_at.isoformat() if job.published_at else None,
         "created_at": job.created_at.isoformat(),
     }
+
+
+def serialize_media_asset(asset: MediaAsset) -> dict:
+    return {
+        "id": str(asset.id),
+        "original_filename": asset.original_filename,
+        "content_type": asset.content_type,
+        "size_bytes": asset.size_bytes,
+        "sha256": asset.sha256,
+        "provenance": asset.provenance,
+        "rights_status": asset.rights_status,
+        "rights_note": asset.rights_note,
+        "created_at": asset.created_at.isoformat(),
+    }
+
+
+def has_required_mp4_boxes(path: Path) -> bool:
+    file_size = path.stat().st_size
+    offset = 0
+    found = set()
+    with path.open("rb") as media_file:
+        while offset + 8 <= file_size:
+            media_file.seek(offset)
+            box_header = media_file.read(8)
+            box_size = int.from_bytes(box_header[:4], "big")
+            box_type = box_header[4:8]
+            header_size = 8
+            if box_size == 1:
+                extended_size = media_file.read(8)
+                if len(extended_size) != 8:
+                    return False
+                box_size = int.from_bytes(extended_size, "big")
+                header_size = 16
+            elif box_size == 0:
+                box_size = file_size - offset
+            if box_size < header_size or box_size > file_size - offset:
+                return False
+            found.add(box_type)
+            offset += box_size
+    return offset == file_size and b"moov" in found and b"mdat" in found
 
 
 def serialize_task(db: Session, task: AgentTask) -> dict:

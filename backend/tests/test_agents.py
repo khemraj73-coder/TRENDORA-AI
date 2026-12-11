@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from app.auth import require_user
 from app.database import get_db
 from app.main import app
 from app.models import Base, User
@@ -28,6 +29,7 @@ def make_client(tmp_path):
         session.add(user)
         session.commit()
         user_id = str(user.id)
+        app.dependency_overrides[require_user] = lambda: user
 
     return client, engine, user_id
 
@@ -117,6 +119,29 @@ def test_unknown_task_type_is_rejected(tmp_path) -> None:
     )
 
     assert response.status_code == 422
+
+    app.dependency_overrides.clear()
+    engine.dispose()
+
+
+def test_task_routes_require_auth_and_enforce_user_scope(tmp_path) -> None:
+    client, engine, user_id = make_client(tmp_path)
+    app.dependency_overrides.pop(require_user)
+
+    unauthenticated = client.post(
+        "/api/v1/tasks",
+        json={"user_id": user_id, "task_type": "trend_research"},
+    )
+    assert unauthenticated.status_code == 401
+
+    app.dependency_overrides[require_user] = lambda: User(
+        id=uuid4(), email="other@example.com", display_name="Other"
+    )
+    mismatched = client.post(
+        "/api/v1/tasks",
+        json={"user_id": user_id, "task_type": "trend_research"},
+    )
+    assert mismatched.status_code == 403
 
     app.dependency_overrides.clear()
     engine.dispose()

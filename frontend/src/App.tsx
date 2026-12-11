@@ -8,10 +8,104 @@ type Health = {
   contact_email: string;
 };
 
+type User = {
+  id: string;
+  email: string;
+  display_name: string;
+  role: string;
+};
+
+type AutomationPolicy = {
+  user_id: string;
+  mode: "manual" | "assisted" | "autonomous";
+  allowed_platforms: string[];
+  allowed_topics: string[];
+  restricted_topics: string[];
+  daily_publish_limit: number;
+  max_resource_units: number;
+  emergency_stop: boolean;
+};
+
+type Trend = {
+  id: string;
+  source: string;
+  topic: string;
+  category: string | null;
+  measured_data: Record<string, unknown>;
+  confidence_estimate: number | null;
+  opportunity_score_estimate: number | null;
+  observed_at: string;
+};
+
+type Task = {
+  id: string;
+  task_type: string;
+  status: string;
+  attempts: number;
+  created_at: string;
+};
+
+type PlatformAccount = {
+  id: string;
+  platform: "facebook" | "youtube";
+  display_name: string;
+  status: string;
+  authorized_scopes: string[];
+};
+
+type PublishingJob = {
+  id: string;
+  platform: string;
+  status: string;
+  payload: Record<string, unknown>;
+  external_post_id?: string | null;
+  scheduled_at: string | null;
+  created_at: string;
+};
+
+type MediaAsset = {
+  id: string;
+  original_filename: string;
+  size_bytes: number;
+  sha256: string;
+  rights_status: string;
+  rights_note: string | null;
+  created_at: string;
+};
+
+type GeneratedContent = {
+  script: {
+    topic: string;
+    language: string;
+    hook: string;
+    narration: string;
+    duration_seconds: number;
+    fact_check_status: string;
+    copyright_status: string;
+  };
+  storyboard: {
+    scenes: Array<{
+      start_seconds: number;
+      end_seconds: number;
+      visual_description: string;
+      on_screen_text: string;
+    }>;
+  };
+  model: string;
+};
+
+type DashboardCounts = {
+  published: number;
+  trends: number;
+  runningTasks: number;
+  channels: number;
+};
+
 const navigation = [
   { label: "Overview", icon: "◫", group: "Workspace" },
   { label: "Trend intelligence", icon: "⌁", group: "Workspace" },
   { label: "Content studio", icon: "✳", group: "Workspace" },
+  { label: "Video library", icon: "▣", group: "Workspace" },
   { label: "Publishing calendar", icon: "▦", group: "Workspace" },
   { label: "Agent monitor", icon: "◎", group: "Workspace" },
   { label: "Analytics", icon: "▥", group: "Workspace" },
@@ -52,6 +146,36 @@ function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [apiError, setApiError] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [authToken, setAuthToken] = useState<string | null>(() => sessionStorage.getItem("trendora_token"));
+  const [user, setUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [policy, setPolicy] = useState<AutomationPolicy | null>(null);
+  const [policyMessage, setPolicyMessage] = useState("");
+  const [trends, setTrends] = useState<Trend[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [accounts, setAccounts] = useState<PlatformAccount[]>([]);
+  const [publishingJobs, setPublishingJobs] = useState<PublishingJob[]>([]);
+  const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [selectedYoutubeAccount, setSelectedYoutubeAccount] = useState("");
+  const [publishTitle, setPublishTitle] = useState("");
+  const [publishMessage, setPublishMessage] = useState("");
+  const [strategyTitle, setStrategyTitle] = useState("");
+  const [strategyObjective, setStrategyObjective] = useState("");
+  const [strategyId, setStrategyId] = useState("");
+  const [scriptTopic, setScriptTopic] = useState("");
+  const [scriptLanguage, setScriptLanguage] = useState("en");
+  const [scriptDuration, setScriptDuration] = useState(45);
+  const [generatedContent, setGeneratedContent] = useState<GeneratedContent | null>(null);
+  const [trendMessage, setTrendMessage] = useState("");
+  const [pageError, setPageError] = useState("");
+  const [dashboardCounts, setDashboardCounts] = useState<DashboardCounts | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -74,7 +198,406 @@ function App() {
     return () => controller.abort();
   }, [refresh]);
 
+  useEffect(() => {
+    if (!authToken) return;
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    fetch(`${apiBase}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Session expired. Please sign in again.");
+        setUser(await response.json() as User);
+      })
+      .catch(() => {
+        sessionStorage.removeItem("trendora_token");
+        setAuthToken(null);
+        setUser(null);
+      });
+  }, [authToken]);
+
+  useEffect(() => {
+    if (!authToken) return;
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const headers = { Authorization: `Bearer ${authToken}` };
+    setPageError("");
+    if (active === "Settings") {
+      fetch(`${apiBase}/api/v1/automation/policy`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load automation settings.");
+          setPolicy(await response.json() as AutomationPolicy);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Trend intelligence") {
+      fetch(`${apiBase}/api/v1/trends`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load trend records.");
+          setTrends(await response.json() as Trend[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Agent monitor") {
+      fetch(`${apiBase}/api/v1/tasks`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load agent tasks.");
+          setTasks(await response.json() as Task[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Connections") {
+      fetch(`${apiBase}/api/v1/platform-accounts`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load connected accounts.");
+          setAccounts(await response.json() as PlatformAccount[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Publishing calendar") {
+      fetch(`${apiBase}/api/v1/publishing/jobs`, { headers })
+        .then(async (response) => {
+          if (!response.ok) throw new Error("Could not load publishing jobs.");
+          setPublishingJobs(await response.json() as PublishingJob[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Video library") {
+      Promise.all([
+        fetch(`${apiBase}/api/v1/media-assets`, { headers }),
+        fetch(`${apiBase}/api/v1/platform-accounts`, { headers }),
+      ])
+        .then(async ([assetsResponse, accountsResponse]) => {
+          if (!assetsResponse.ok || !accountsResponse.ok) throw new Error("Could not load video assets and connected channels.");
+          setMediaAssets(await assetsResponse.json() as MediaAsset[]);
+          setAccounts(await accountsResponse.json() as PlatformAccount[]);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Overview") {
+      Promise.all([
+        fetch(`${apiBase}/api/v1/trends?limit=200`, { headers }),
+        fetch(`${apiBase}/api/v1/tasks?limit=200`, { headers }),
+        fetch(`${apiBase}/api/v1/platform-accounts`, { headers }),
+        fetch(`${apiBase}/api/v1/publishing/jobs?limit=200`, { headers }),
+      ])
+        .then(async ([trendResponse, taskResponse, accountResponse, jobsResponse]) => {
+          if ([trendResponse, taskResponse, accountResponse, jobsResponse].some((response) => !response.ok)) {
+            throw new Error("Could not load workspace summary.");
+          }
+          const [trendData, taskData, accountData, jobData] = await Promise.all([
+            trendResponse.json() as Promise<Trend[]>,
+            taskResponse.json() as Promise<Task[]>,
+            accountResponse.json() as Promise<PlatformAccount[]>,
+            jobsResponse.json() as Promise<PublishingJob[]>,
+          ]);
+          setDashboardCounts({
+            published: jobData.filter((job) => job.status === "succeeded").length,
+            trends: trendData.length,
+            runningTasks: taskData.filter((task) => task.status === "running").length,
+            channels: accountData.filter((account) => account.status === "authorized" || account.status === "connected").length,
+          });
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+  }, [active, authToken, refresh]);
+
+  async function submitAuth(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    try {
+      const endpoint = authMode === "login" ? "login" : "register";
+      const payload = authMode === "login"
+        ? { email, password }
+        : { email, password, display_name: displayName };
+      const response = await fetch(`${apiBase}/api/v1/auth/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json() as { detail?: { error?: string }; access_token?: string; user?: User };
+      if (!response.ok || !data.access_token || !data.user) {
+        throw new Error(data.detail?.error?.replace(/_/g, " ") || "Authentication failed.");
+      }
+      sessionStorage.setItem("trendora_token", data.access_token);
+      setAuthToken(data.access_token);
+      setUser(data.user);
+      setActive("Overview");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Unable to connect to the API.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function signOut() {
+    sessionStorage.removeItem("trendora_token");
+    setAuthToken(null);
+    setUser(null);
+    setActive("Overview");
+  }
+
+  async function startOAuth(provider: "google" | "meta") {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    try {
+      const response = await fetch(`${apiBase}/api/v1/oauth/${provider}/start`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await response.json() as { authorization_url?: string; detail?: { error?: string } };
+      if (!response.ok || !data.authorization_url) {
+        throw new Error(data.detail?.error?.replace(/_/g, " ") || "Could not start authorization.");
+      }
+      window.location.assign(data.authorization_url);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not start authorization.");
+    }
+  }
+
+  async function savePolicy(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!policy) return;
+    setPolicyMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/automation/policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        mode: policy.mode,
+        allowed_platforms: policy.allowed_platforms,
+        allowed_topics: policy.allowed_topics,
+        restricted_topics: policy.restricted_topics,
+        daily_publish_limit: policy.daily_publish_limit,
+        max_resource_units: policy.max_resource_units,
+        emergency_stop: policy.emergency_stop,
+      }),
+    });
+    if (!response.ok) {
+      setPageError("Could not save your automation policy.");
+      return;
+    }
+    setPolicy(await response.json() as AutomationPolicy);
+    setPolicyMessage("Your safety policy is saved.");
+  }
+
+  async function createStrategy(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user) return;
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/strategies`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        user_id: user.id,
+        title: strategyTitle,
+        objective: strategyObjective,
+        languages: ["en"],
+        categories: [],
+        restrictions: [],
+        publishing_frequency: 1,
+      }),
+    });
+    if (!response.ok) {
+      const error = await response.json() as { detail?: { error?: string } };
+      setPageError(error.detail?.error?.replace(/_/g, " ") || "Could not create strategy.");
+      return;
+    }
+    const strategy = await response.json() as { id: string };
+    setStrategyId(strategy.id);
+    setStrategyTitle("");
+    setStrategyObjective("");
+    setPolicyMessage("Strategy saved. You can now generate a script with the configured model.");
+  }
+
+  async function generateContentScript(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!strategyId) return;
+    setPageError("");
+    setGeneratedContent(null);
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/scripts/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        strategy_id: strategyId,
+        topic: scriptTopic,
+        language: scriptLanguage,
+        duration_seconds: scriptDuration,
+      }),
+    });
+    const data = await response.json() as GeneratedContent & { detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Script generation failed.");
+      return;
+    }
+    setGeneratedContent(data);
+  }
+
+  async function uploadVideo(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!videoFile) return;
+    setPageError("");
+    setUploadBusy(true);
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const formData = new FormData();
+    formData.append("video", videoFile);
+    try {
+      const response = await fetch(`${apiBase}/api/v1/media-assets`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+        body: formData,
+      });
+      const data = await response.json() as MediaAsset & { detail?: { error?: string } };
+      if (!response.ok) throw new Error(data.detail?.error?.replace(/_/g, " ") || "Video upload failed.");
+      setVideoFile(null);
+      setRefresh((value) => value + 1);
+      setActive("Video library");
+      setMediaAssets((assets) => [data, ...assets]);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Video upload failed.");
+    } finally {
+      setUploadBusy(false);
+    }
+  }
+
+  async function confirmVideoRights(assetId: string) {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/media-assets/${assetId}/rights-confirmation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        confirmed: true,
+        license_note: "I confirm that I own this video or have permission to publish it.",
+      }),
+    });
+    const data = await response.json() as MediaAsset & { detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Rights confirmation failed.");
+      return;
+    }
+    setMediaAssets((assets) => assets.map((asset) => asset.id === assetId ? data : asset));
+  }
+
+  async function publishMediaAsset(asset: MediaAsset) {
+    if (!selectedYoutubeAccount || !publishTitle.trim()) return;
+    setPageError("");
+    setPublishMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` };
+    try {
+      const createResponse = await fetch(`${apiBase}/api/v1/publishing/jobs`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          user_id: user?.id,
+          platform_account_id: selectedYoutubeAccount,
+          platform: "youtube",
+          payload: { video_asset_id: asset.id, title: publishTitle.trim(), privacy: "private" },
+          idempotency_key: `youtube:${selectedYoutubeAccount}:${asset.id}`,
+        }),
+      });
+      const createData = await createResponse.json() as PublishingJob & { detail?: { error?: string } };
+      if (!createResponse.ok) throw new Error(createData.detail?.error?.replace(/_/g, " ") || "Could not create publishing job.");
+      let job = createData;
+      if (job.status === "succeeded") {
+        setPublishMessage(`This video was already published: ${job.external_post_id || "YouTube post ID unavailable"}`);
+        return;
+      }
+      if (job.status === "failed" || job.status === "cancelled") {
+        throw new Error("This publishing job has already failed or been cancelled; verify its status before creating a new upload.");
+      }
+      if (job.status !== "queued") {
+        const queueResponse = await fetch(`${apiBase}/api/v1/publishing/jobs/${job.id}/transition`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ status: "queued" }),
+        });
+        const queueData = await queueResponse.json() as PublishingJob & { detail?: { error?: string } };
+        if (!queueResponse.ok) throw new Error(queueData.detail?.error?.replace(/_/g, " ") || "Could not approve this publishing job.");
+        job = queueData;
+      }
+      const publishResponse = await fetch(`${apiBase}/api/v1/publishing/jobs/${job.id}/publish`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const publishData = await publishResponse.json() as PublishingJob & { detail?: { error?: string } };
+      if (!publishResponse.ok) throw new Error(publishData.detail?.error?.replace(/_/g, " ") || "YouTube upload failed.");
+      setPublishMessage(`YouTube upload succeeded: ${publishData.external_post_id}`);
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "YouTube upload failed.");
+    }
+  }
+
+  async function emergencyStop() {
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/automation/emergency-stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (!response.ok) {
+      setPageError("Emergency stop could not be activated.");
+      return;
+    }
+    setPolicy((current) => current ? { ...current, emergency_stop: true } : current);
+    setPolicyMessage("Emergency stop is active. Pending publishing jobs were cancelled.");
+  }
+
+  async function disconnectAccount(accountId: string) {
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/platform-accounts/${accountId}/disconnect`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (!response.ok) {
+      setPageError("Account disconnection failed.");
+      return;
+    }
+    setAccounts((current) => current.map((account) => account.id === accountId ? { ...account, status: "disconnected" } : account));
+  }
+
+  async function discoverYouTubeTrends() {
+    setPageError("");
+    setTrendMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/trends/discover/youtube?region_code=US`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = await response.json() as { items_returned?: number; detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Trend discovery failed.");
+      return;
+    }
+    setTrendMessage(`${data.items_returned ?? 0} items retrieved from the YouTube Data API.`);
+    setRefresh((value) => value + 1);
+  }
+
   const groups = [...new Set(navigation.map((item) => item.group))];
+
+  if (!authToken || !user) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-card">
+          <div className="auth-brand"><span className="brand-icon"><BrandMark /></span><span className="brand-name">TRENDORA<span>AI</span></span></div>
+          <p className="eyebrow"><span className="eyebrow-line" /> YOUR VISION. OUR INTELLIGENCE.</p>
+          <h1>{authMode === "login" ? "Welcome back" : "Create your workspace"}</h1>
+          <p className="auth-subtitle">Sign in to manage your content workspace securely.</p>
+          <form className="auth-form" onSubmit={submitAuth}>
+            {authMode === "register" && <label>Your name<input autoComplete="name" required minLength={2} value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>}
+            <label>Email address<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+            <label>Password<input type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} /><small>Use at least 12 characters.</small></label>
+            {authError && <p className="form-error" role="alert">{authError}</p>}
+            <button type="submit" className="auth-submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "login" ? "Sign in" : "Create account"} <span>→</span></button>
+          </form>
+          <p className="auth-switch">{authMode === "login" ? "New to TRENDORA AI?" : "Already have an account?"} <button type="button" onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); }}>{authMode === "login" ? "Create an account" : "Sign in"}</button></p>
+          <p className="auth-disclaimer">Your account is protected with server-side password hashing. Social connections require explicit authorization.</p>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -113,8 +636,8 @@ function App() {
             <div><strong>Built for thoughtful growth</strong><p>Discover. Create. Learn.</p></div>
           </div>
           <button type="button" className="profile-button" onClick={() => setActive("Settings")}>
-            <span className="profile-avatar">KB</span>
-            <span className="profile-copy"><strong>Khemraj Bhattarai</strong><span>Workspace owner</span></span>
+            <span className="profile-avatar">{user.display_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span>
+            <span className="profile-copy"><strong>{user.display_name}</strong><span>{user.role}</span></span>
           </button>
         </div>
       </aside>
@@ -127,7 +650,7 @@ function App() {
               <i />{apiError ? "API unavailable" : health ? "API connected" : "Connecting"}
             </span>
             <button type="button" className="icon-button" aria-label="Refresh API status" onClick={() => { setHealth(null); setRefresh((value) => value + 1); }}>↻</button>
-            <span className="top-avatar">KB</span>
+            <button type="button" className="top-avatar top-avatar-button" aria-label="Sign out" onClick={signOut}>{user.display_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</button>
           </div>
         </header>
 
@@ -137,7 +660,7 @@ function App() {
               <section className="welcome-row">
                 <div>
                   <p className="eyebrow"><span className="eyebrow-line" /> YOUR VISION. OUR INTELLIGENCE.</p>
-                  <h1>Good to see you, Khemraj <span className="wave">✦</span></h1>
+                  <h1>Good to see you, {user.display_name.split(" ")[0]} <span className="wave">✦</span></h1>
                   <p className="welcome-subtitle">Your content command center is ready when you are.</p>
                 </div>
                 <div className="date-chip"><span className="calendar-glyph">▦</span> Your workspace</div>
@@ -155,10 +678,10 @@ function App() {
 
               <section className="metrics-grid" aria-label="Workspace status">
                 {[
-                  { label: "Published videos", value: "—", note: "No publishing history yet", icon: "↗", color: "mint" },
-                  { label: "Trend opportunities", value: "—", note: "No trend source connected", icon: "⌁", color: "blue" },
-                  { label: "Active agents", value: "0", note: "Orchestration not configured", icon: "◎", color: "violet" },
-                  { label: "Connected channels", value: "0", note: "Connect an authorized account", icon: "⤳", color: "amber" },
+                  { label: "Published jobs", value: dashboardCounts ? String(dashboardCounts.published) : "—", note: "Verified completed publishing jobs", icon: "↗", color: "mint" },
+                  { label: "Sourced trends", value: dashboardCounts ? String(dashboardCounts.trends) : "—", note: "Records from configured sources", icon: "⌁", color: "blue" },
+                  { label: "Running tasks", value: dashboardCounts ? String(dashboardCounts.runningTasks) : "—", note: "Persisted agent task status", icon: "◎", color: "violet" },
+                  { label: "Connected channels", value: dashboardCounts ? String(dashboardCounts.channels) : "—", note: "Authorized platform accounts", icon: "⤳", color: "amber" },
                 ].map((metric) => (
                   <article className="metric-card" key={metric.label}>
                     <div className="metric-top"><span>{metric.label}</span><span className={`metric-icon ${metric.color}`}>{metric.icon}</span></div>
@@ -174,6 +697,7 @@ function App() {
                     <div><h2>Workspace activity</h2><p>Your platform at a glance</p></div>
                     <span className="muted-pill">Live status</span>
                   </div>
+                  {pageError && <p className="form-error" role="alert">{pageError}</p>}
                   <div className="empty-activity">
                     <div className="empty-illustration"><span>⌁</span><i /><b /></div>
                     <h3>Your next big idea starts here</h3>
@@ -194,6 +718,136 @@ function App() {
               </section>
               <footer className="page-footer"><span>© 2026 TRENDORA AI</span><span>{health?.contact_email ?? "Your Vision. Our Intelligence."}</span></footer>
             </>
+          ) : active === "Connections" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> WORKSPACE</p>
+              <h1>{active}</h1>
+              <div className="panel settings-panel">
+                <h2>Official account connections</h2>
+                <p>Authorize TRENDORA AI using each platform’s official OAuth flow. Tokens remain encrypted on the server.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                <div className="oauth-actions">
+                  <button type="button" className="auth-submit" onClick={() => void startOAuth("meta")}>Connect Facebook Pages <span>→</span></button>
+                  <button type="button" className="auth-submit secondary-action" onClick={() => void startOAuth("google")}>Connect YouTube channel <span>→</span></button>
+                </div>
+                <h3>Connected account status</h3>
+                {accounts.length === 0 ? <p>No accounts are connected. Account status appears here after an authorized OAuth flow.</p> : (
+                  <div className="data-list">{accounts.map((account) => <div className="data-row" key={account.id}><span>{account.display_name}<small>{account.platform} · {account.authorized_scopes.join(", ") || "No scopes listed"}</small></span><div className="account-actions"><strong>{account.status}</strong>{account.status !== "disconnected" && <button type="button" className="disconnect-button" onClick={() => void disconnectAccount(account.id)}>Disconnect</button>}</div></div>)}</div>
+                )}
+              </div>
+            </section>
+          ) : active === "Settings" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> PERMISSIONS</p>
+              <h1>Automation & safety</h1>
+              <div className="panel settings-panel">
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {!policy ? <p>Loading permission settings…</p> : (
+                  <form className="policy-form" onSubmit={savePolicy}>
+                    <label>Operating mode<select value={policy.mode} onChange={(event) => setPolicy({ ...policy, mode: event.target.value as AutomationPolicy["mode"] })}><option value="manual">Manual — review every action</option><option value="assisted">Assisted — approve prepared content</option><option value="autonomous">Autonomous — within configured limits</option></select></label>
+                    <label>Allowed platforms<select multiple value={policy.allowed_platforms} onChange={(event) => setPolicy({ ...policy, allowed_platforms: Array.from(event.target.selectedOptions, (option) => option.value) })}><option value="facebook">Facebook</option><option value="youtube">YouTube</option></select><small>Use Ctrl/Cmd to select more than one.</small></label>
+                    <label>Allowed topic keywords<input value={policy.allowed_topics.join(", ")} onChange={(event) => setPolicy({ ...policy, allowed_topics: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} placeholder="Optional; leave empty to allow any topic" /></label>
+                    <label>Restricted topic keywords<input value={policy.restricted_topics.join(", ")} onChange={(event) => setPolicy({ ...policy, restricted_topics: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} placeholder="Topics that must not be published" /></label>
+                    <label>Daily publishing limit<input type="number" min="0" max="100" value={policy.daily_publish_limit} onChange={(event) => setPolicy({ ...policy, daily_publish_limit: Number(event.target.value) })} /></label>
+                    <label>Resource budget units<input type="number" min="1" value={policy.max_resource_units} onChange={(event) => setPolicy({ ...policy, max_resource_units: Number(event.target.value) })} /></label>
+                    <label className="checkbox-line"><input type="checkbox" checked={policy.emergency_stop} onChange={(event) => setPolicy({ ...policy, emergency_stop: event.target.checked })} /> Emergency stop is active</label>
+                    <div className="policy-actions"><button type="submit" className="auth-submit">Save safety policy <span>→</span></button><button type="button" className="danger-action" onClick={() => void emergencyStop()}>Emergency stop now</button></div>
+                    {policyMessage && <p className="success-message" role="status">{policyMessage}</p>}
+                  </form>
+                )}
+              </div>
+            </section>
+          ) : active === "Trend intelligence" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> RESEARCH</p>
+              <h1>Trend intelligence</h1>
+              <div className="panel settings-panel">
+                <p>Trend observations are separated from estimated opportunity scores. The YouTube Data API key must be configured on the backend before discovery.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {trendMessage && <p className="success-message" role="status">{trendMessage}</p>}
+                {trends.length === 0 ? <div className="inline-empty"><h2>No sourced trend records yet</h2><p>Connect an approved trend provider; the app does not invent trending topics.</p></div> : (
+                  <div className="data-list">{trends.map((trend) => <div className="data-row" key={trend.id}><span>{trend.topic}<small>{trend.source} · observed {new Date(trend.observed_at).toLocaleString()}</small></span><strong>{trend.opportunity_score_estimate === null ? "Estimate unavailable" : `Estimated ${trend.opportunity_score_estimate.toFixed(0)}`}</strong></div>)}</div>
+                )}
+                <button type="button" className="auth-submit" onClick={() => void discoverYouTubeTrends()}>Discover via YouTube Data API <span>→</span></button>
+                <button type="button" className="text-button" onClick={() => setRefresh((value) => value + 1)}>Refresh records <span>↻</span></button>
+              </div>
+            </section>
+          ) : active === "Agent monitor" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> OPERATIONS</p>
+              <h1>Agent monitor</h1>
+              <div className="panel settings-panel">
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {tasks.length === 0 ? <div className="inline-empty"><h2>No agent tasks are queued</h2><p>Tasks are persisted and scoped to your account. No background agents are running until configured.</p></div> : (
+                  <div className="data-list">{tasks.map((task) => <div className="data-row" key={task.id}><span>{task.task_type}<small>{task.id} · {new Date(task.created_at).toLocaleString()}</small></span><strong>{task.status} · attempt {task.attempts}</strong></div>)}</div>
+                )}
+                <button type="button" className="text-button" onClick={() => setRefresh((value) => value + 1)}>Refresh tasks <span>↻</span></button>
+              </div>
+            </section>
+          ) : active === "Publishing calendar" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> PUBLISHING</p>
+              <h1>Publishing calendar</h1>
+              <div className="panel settings-panel">
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {publishingJobs.length === 0 ? <div className="inline-empty"><h2>No publishing jobs</h2><p>Jobs only proceed within saved permissions, quotas, approval mode, and emergency-stop state.</p></div> : (
+                  <div className="data-list">{publishingJobs.map((job) => <div className="data-row" key={job.id}><span>{String(job.payload.title || job.platform)}<small>{job.platform} · {job.scheduled_at ? new Date(job.scheduled_at).toLocaleString() : "Unscheduled"}</small></span><strong>{job.status}</strong></div>)}</div>
+                )}
+                <button type="button" className="text-button" onClick={() => setRefresh((value) => value + 1)}>Refresh jobs <span>↻</span></button>
+              </div>
+            </section>
+          ) : active === "Video library" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> ORIGINAL MEDIA</p>
+              <h1>Video library</h1>
+              <div className="panel settings-panel">
+                <h2>Upload finished MP4 videos</h2>
+                <p>Uploads are stored privately and scoped to your account. Files require your rights attestation before publishing. Video rendering and transcoding are not enabled yet.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                <form className="policy-form" onSubmit={(event) => void uploadVideo(event)}>
+                  <label>Select MP4 (maximum 250 MB)<input type="file" accept="video/mp4,.mp4" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} required /></label>
+                  <button type="submit" className="auth-submit" disabled={!videoFile || uploadBusy}>{uploadBusy ? "Uploading…" : "Upload video"} <span>↑</span></button>
+                </form>
+                <h3>Your uploaded videos</h3>
+                <label>YouTube channel<select value={selectedYoutubeAccount} onChange={(event) => setSelectedYoutubeAccount(event.target.value)}><option value="">Select an authorized channel</option>{accounts.filter((account) => account.platform === "youtube" && account.status === "authorized").map((account) => <option value={account.id} key={account.id}>{account.display_name}</option>)}</select></label>
+                <label>YouTube title<input maxLength={100} value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></label>
+                {publishMessage && <p className="success-message" role="status">{publishMessage}</p>}
+                {mediaAssets.length === 0 ? <p>No videos uploaded yet.</p> : <div className="data-list">{mediaAssets.map((asset) => <div className="data-row" key={asset.id}><span>{asset.original_filename}<small>{(asset.size_bytes / 1_000_000).toFixed(1)} MB · SHA-256 {asset.sha256.slice(0, 12)}…</small></span><div className="account-actions"><strong>{asset.rights_status.replace("_", " ")}</strong>{asset.rights_status === "unverified" ? <button type="button" className="disconnect-button" onClick={() => void confirmVideoRights(asset.id)}>Confirm rights</button> : <button type="button" className="publish-button" disabled={!selectedYoutubeAccount || !publishTitle.trim()} onClick={() => void publishMediaAsset(asset)}>Publish privately</button>}</div></div>)}</div>}
+              </div>
+            </section>
+          ) : active === "Content studio" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> CONTENT</p>
+              <h1>Content studio</h1>
+              <div className="panel settings-panel">
+                <h2>Create a content strategy</h2>
+                <p>Save objectives and restrictions. Script generation requires a reachable, configured Ollama model.</p>
+                <form className="policy-form" onSubmit={createStrategy}>
+                  <label>Strategy name<input required minLength={2} value={strategyTitle} onChange={(event) => setStrategyTitle(event.target.value)} /></label>
+                  <label>Content objective<textarea required minLength={2} rows={3} value={strategyObjective} onChange={(event) => setStrategyObjective(event.target.value)} /></label>
+                  {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                  {policyMessage && <p className="success-message" role="status">{policyMessage}</p>}
+                  <button type="submit" className="auth-submit">Save strategy <span>→</span></button>
+                </form>
+                {policyMessage && <p className="success-message" role="status">{policyMessage}</p>}
+                {strategyId && <form className="policy-form script-form" onSubmit={generateContentScript}>
+                  <h3>Generate a structured script</h3>
+                  <label>Video topic<input required minLength={2} value={scriptTopic} onChange={(event) => setScriptTopic(event.target.value)} /></label>
+                  <label>Language<select value={scriptLanguage} onChange={(event) => setScriptLanguage(event.target.value)}><option value="en">English</option><option value="ne">Nepali</option><option value="hi">Hindi</option></select></label>
+                  <label>Target duration (seconds)<input type="number" min="10" max="180" value={scriptDuration} onChange={(event) => setScriptDuration(Number(event.target.value))} /></label>
+                  {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                  <button type="submit" className="auth-submit">Generate with Ollama <span>✦</span></button>
+                </form>}
+                {generatedContent && <article className="generated-script">
+                  <span className="coming-label">GENERATED BY {generatedContent.model}</span>
+                  <h3>{generatedContent.script.topic}</h3>
+                  <p><strong>Hook:</strong> {generatedContent.script.hook}</p>
+                  <p>{generatedContent.script.narration}</p>
+                  <p className="script-verification">Fact check: {generatedContent.script.fact_check_status} · Rights review: {generatedContent.script.copyright_status}</p>
+                  <div className="data-list">{generatedContent.storyboard.scenes.map((scene, index) => <div className="data-row" key={`${scene.start_seconds}-${index}`}><span>{scene.start_seconds}s–{scene.end_seconds}s · {scene.visual_description}<small>{scene.on_screen_text}</small></span></div>)}</div>
+                </article>}
+              </div>
+            </section>
           ) : (
             <section className="section-placeholder">
               <p className="eyebrow"><span className="eyebrow-line" /> WORKSPACE</p>

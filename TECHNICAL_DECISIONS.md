@@ -11,9 +11,16 @@
 | Provider-backed values are not mocked in application paths | Avoids falsely presenting demo data as measured analytics or successful publishing. |
 | Start with a modular monolith | Keeps initial deployment and local operation simple while preserving service boundaries for future workers. |
 | SQLAlchemy 2 models with Alembic migrations | Keeps SQLite development and PostgreSQL production schemas explicit and reviewable; app startup never mutates schema. |
+| Keep Google/Meta OAuth tokens encrypted with Fernet | OAuth credentials are never returned to the frontend; production startup requires a valid server-only encryption key. |
+| Require an explicit media-rights attestation before publishing | Uploading a file does not establish a license; the UI and API preserve this limitation instead of claiming verification. |
+| Use Google’s resumable YouTube upload API and stream files | Avoids loading a whole upload into process memory and uses the official provider API. |
+| Do not automatically retry uncertain provider uploads | A timeout may happen after a provider accepted the video; ambiguous delivery is surfaced for manual review to avoid duplicate posts. |
+| Keep publishing execution explicit until durable worker recovery exists | APScheduler currently refreshes trends; it does not claim to execute scheduled publishing jobs. |
+| Store local media on the configured persistent volume | Simple for local development and Compose; production object storage is a required future service. |
 
 ## Revisit when
 
 - A production deployment is selected: configure managed PostgreSQL, object storage, worker isolation, backups, and HTTPS.
 - Social API access is granted: implement the official OAuth and publishing contracts against approved scopes and quotas.
+- A production deployment is selected: review migration history against existing deployment data and provision object storage/backup infrastructure.
 - Workload measurements justify it: introduce Redis-backed workers rather than adding operational complexity prematurely.

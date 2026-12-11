@@ -4,14 +4,14 @@
 
 TRENDORA AI is a cloud-first platform for researching content opportunities, creating original social content, and managing authorized publishing workflows.
 
-> **Development status:** this repository currently contains the initial application foundation only. Social publishing, trend-provider integrations, video rendering, authentication, and autonomous workflows are not implemented yet. No integrations or analytics are simulated.
+> **Development status:** this is an in-progress product, not a complete autonomous platform. Authentication, sourced YouTube trend discovery, Ollama script/storyboard generation, media upload and user-authorized YouTube publishing foundations are implemented. Rendering, Facebook Reel publishing, scheduled publish execution, analytics, email, and memory controls are incomplete. See `DEVELOPMENT_STATUS.md`.
 
 ## Run locally
 
 Requirements: Python 3.12+ and Node.js 20+.
 
 1. Copy `.env.example` to `.env` and adjust the public settings if needed.
-2. Install the backend and apply its initial database migration:
+2. Install the backend and apply database migrations:
 
    ```sh
    python -m venv .venv
@@ -40,11 +40,15 @@ Run backend tests with `pytest` from the repository root after installing the de
 
 SQLite is the default local database. For PostgreSQL, set `DATABASE_URL` to a SQLAlchemy URL such as `postgresql+psycopg://user:password@host/database` in the server environment, then apply Alembic migrations. Keep the actual URL and credentials out of source control.
 
-Set `JWT_SECRET` to a long random server-side value in production. Authentication endpoints are available at `/api/v1/auth/register`, `/api/v1/auth/login`, and `/api/v1/auth/me`. Ollama generation is available at `/api/v1/ai/generate`; if Ollama is unavailable, the API reports `503` and never substitutes fake output.
+Set a long random `JWT_SECRET` and a valid Fernet `TOKEN_ENCRYPTION_KEY` in production. The Google/Meta OAuth clients and YouTube Data API key are optional for local startup but required for their real provider workflows. Keep all credentials server-side. Auth endpoints are `/api/v1/auth/register`, `/api/v1/auth/login`, and `/api/v1/auth/me`. Ollama generation is available through the content-script workflow; if Ollama is unavailable, the API reports an error and does not substitute fake output.
+
+The Video Library accepts private MP4 uploads subject to `MAX_VIDEO_UPLOAD_BYTES`; uploads are owner-scoped and require an explicit user rights attestation before publishing. The YouTube publish action makes a real provider call when an authorized OAuth account and valid credentials are configured. It is not a mock/dry-run. Do not retry an uncertain provider upload before checking YouTube Studio.
+
+The Docker Compose profile stores the SQLite database and media under its persistent volume. A `.env` file is required by Compose; copy `.env.example` before launching it. Production PostgreSQL, HTTPS, backup/restore, cloud object storage, and live Docker runtime checks remain deployment tasks.
 
 ## Configuration and security
 
-`.env.example` contains non-secret defaults. Never commit production credentials. Secrets for future integrations belong in the deployment environment, not frontend variables. The current health endpoint returns only public service metadata and does not claim that external services are connected.
+`.env.example` contains development defaults. Never commit production credentials. Secrets belong in the deployment environment, not frontend variables. The health endpoint returns public service metadata and does not claim that external services are connected.
 
 ## Project continuity
 

@@ -4,9 +4,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from app.auth import require_user
 from app.database import get_db
 from app.main import app
-from app.models import Base, User
+from app.models import Base, PlatformAccount, User
 
 
 def test_publishing_job_is_idempotent_and_lifecycle_enforced(tmp_path) -> None:
@@ -33,24 +34,40 @@ def test_publishing_job_is_idempotent_and_lifecycle_enforced(tmp_path) -> None:
         )
         session.add(user)
         session.commit()
-        user_id = str(user.id)
+        user_uuid = user.id
+        user_id = str(user_uuid)
+        account = PlatformAccount(
+            user_id=user.id,
+            platform="youtube",
+            external_account_id="channel-123",
+            display_name="TRENDORA Test Channel",
+            status="authorized",
+            authorized_scopes=["https://www.googleapis.com/auth/youtube.upload"],
+        )
+        session.add(account)
+        session.commit()
+        account_id = str(account.id)
+        app.dependency_overrides[require_user] = lambda: User(
+            id=user_uuid,
+            email="publisher@example.com",
+            display_name="Publisher",
+            is_active=True,
+        )
 
-    account = client.post(
-        "/api/v1/platform-accounts",
+    policy = client.put(
+        "/api/v1/automation/policy",
         json={
-            "user_id": user_id,
-            "platform": "youtube",
-            "external_account_id": "channel-123",
-            "display_name": "TRENDORA Test Channel",
-            "status": "authorized",
-            "authorized_scopes": ["upload"],
+            "mode": "manual",
+            "allowed_platforms": ["youtube"],
+            "daily_publish_limit": 2,
+            "emergency_stop": False,
         },
     )
-    assert account.status_code == 201
+    assert policy.status_code == 200
 
     payload = {
         "user_id": user_id,
-        "platform_account_id": account.json()["id"],
+        "platform_account_id": account_id,
         "platform": "youtube",
         "payload": {"title": "Test Short", "privacy": "private"},
         "idempotency_key": "youtube-test-1",

@@ -3,19 +3,50 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    env_file:
+      - .env
     environment:
-      APP_ENVIRONMENT: production
-      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/trendora.sqlite3}
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/trendora.sqlite3}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
       JWT_SECRET: ${JWT_SECRET:-development-only-change-before-production}
       JWT_EXPIRY_MINUTES: ${JWT_EXPIRY_MINUTES:-60}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/oauth/google/callback}
+      META_CLIENT_ID: ${META_CLIENT_ID:-}
+      META_CLIENT_SECRET: ${META_CLIENT_SECRET:-}
+      META_REDIRECT_URI: ${META_REDIRECT_URI:-http://localhost:8000/api/v1/oauth/meta/callback}
+      META_API_VERSION: ${META_API_VERSION:-v22.0}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
       CONTACT_EMAIL: ${CONTACT_EMAIL:-khemraj73@gmail.com}
+      MEDIA_STORAGE_PATH: /app/data
+      MAX_VIDEO_UPLOAD_BYTES: ${MAX_VIDEO_UPLOAD_BYTES:-250000000}
     volumes:
       - trendora_data:/app/data
     ports:
       - "8000:8000"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    command: ["python", "-m", "app.worker"]
+    environment:
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/trendora.sqlite3}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
+      TREND_REFRESH_INTERVAL_MINUTES: ${TREND_REFRESH_INTERVAL_MINUTES:-360}
+    volumes:
+      - trendora_data:/app/data
+    depends_on:
+      - api
     restart: unless-stopped
 
   web:

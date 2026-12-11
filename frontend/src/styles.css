@@ -143,6 +143,58 @@ h1, h2, h3 { font-family: Manrope, "DM Sans", sans-serif; }
 .placeholder-panel h2 { margin: 9px 0 7px; color: #dce5ed; font-size: 16px; }
 .placeholder-panel p { max-width: 390px; margin: 0; color: #8493a5; line-height: 1.6; font-size: 11px; }
 .placeholder-panel .text-button { margin-top: 17px; }
+.top-avatar-button { border: 0; cursor: pointer; }
+.auth-shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(ellipse at 50% 20%, rgba(32,90,112,.2), transparent 40%), #080d16; }
+.auth-card { width: min(100%, 430px); padding: 34px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(145deg, rgba(17,26,39,.98), rgba(11,18,28,.98)); box-shadow: 0 24px 80px rgba(0,0,0,.32); }
+.auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 30px; }
+.auth-card h1 { margin: 0; color: #eef4f8; font-size: 27px; letter-spacing: -.04em; }
+.auth-subtitle { margin: 8px 0 23px; color: #8190a3; font-size: 11px; }
+.auth-form, .policy-form { display: grid; gap: 15px; }
+.auth-form label, .policy-form label { display: grid; gap: 7px; color: #b6c3d1; font-size: 10px; font-weight: 600; }
+.auth-form input, .policy-form input, .policy-form textarea, .policy-form select { width: 100%; padding: 11px 12px; color: #e6edf4; border: 1px solid rgba(148,171,195,.17); border-radius: 7px; outline: none; background: #0c1420; font: inherit; font-size: 11px; }
+.auth-form input:focus, .policy-form input:focus, .policy-form textarea:focus, .policy-form select:focus { border-color: rgba(81,225,193,.58); box-shadow: 0 0 0 3px rgba(81,225,193,.08); }
+.auth-form small, .policy-form small { color: #74859a; font-size: 9px; font-weight: 400; }
+.auth-submit { display: inline-flex; align-items: center; justify-content: center; gap: 12px; padding: 11px 14px; color: #09241f; border: 1px solid rgba(88,230,197,.45); border-radius: 7px; background: #64dfc1; cursor: pointer; font-size: 10px; font-weight: 700; }
+.auth-submit:hover { background: #85eed2; }
+.auth-submit:disabled { opacity: .6; cursor: wait; }
+.auth-switch { margin: 18px 0 0; color: #8797aa; text-align: center; font-size: 10px; }
+.auth-switch button { padding: 0; color: #70ddc3; border: 0; background: transparent; cursor: pointer; font: inherit; font-weight: 600; }
+.auth-disclaimer { margin: 25px 0 0; padding-top: 16px; color: #62748b; border-top: 1px solid var(--line); font-size: 9px; line-height: 1.6; text-align: center; }
+.form-error { color: #ff9a91 !important; font-size: 10px !important; }
+.success-message { color: #77dfbf !important; font-size: 10px !important; }
+.settings-panel { max-width: 760px; padding: 23px; }
+.settings-panel > h2 { margin: 0 0 7px; color: #e0e9f1; font-size: 15px; }
+.settings-panel > h3 { margin: 25px 0 10px; color: #d3dee9; font-size: 12px; }
+.settings-panel > p { max-width: 630px; color: #8190a3; line-height: 1.65; font-size: 10px; }
+.oauth-actions, .policy-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
+.secondary-action { color: #c8d6e5; border-color: var(--line); background: #172335; }
+.secondary-action:hover { background: #203149; }
+.policy-form { max-width: 520px; margin-top: 18px; }
+.policy-form select[multiple] { min-height: 78px; }
+.checkbox-line { display: flex !important; grid-template-columns: auto 1fr; align-items: center; gap: 9px !important; }
+.checkbox-line input { width: 15px; height: 15px; accent-color: #51e1c1; }
+.danger-action { padding: 10px 13px; color: #ff9b91; border: 1px solid rgba(255,132,123,.27); border-radius: 7px; background: rgba(195,83,73,.1); cursor: pointer; font-size: 10px; }
+.danger-action:hover { background: rgba(195,83,73,.2); }
+.inline-empty { margin: 28px 0; padding: 24px; text-align: center; border: 1px dashed rgba(148,171,195,.17); border-radius: 9px; }
+.inline-empty h2 { margin: 0 0 7px; color: #ced9e4; font-size: 13px; }
+.inline-empty p { max-width: 430px; margin: 0 auto; color: #78889c; font-size: 10px; line-height: 1.6; }
+.script-form { margin-top: 23px; padding-top: 20px; border-top: 1px solid var(--line); }
+.script-form h3 { margin: 0; color: #dce5ed; font-size: 12px; }
+.generated-script { margin-top: 23px; padding-top: 20px; border-top: 1px solid var(--line); color: #a7b5c5; font-size: 10px; line-height: 1.7; }
+.generated-script h3 { margin: 8px 0; color: #e2eaf1; font-size: 15px; }
+.generated-script strong { color: #cbd9e5; }
+.generated-script p { margin: 8px 0; }
+.script-verification { color: #e2c47f; font-size: 9px; }
+.account-actions { display: flex; align-items: center; gap: 12px; }
+.disconnect-button { padding: 6px 8px; color: #ff9a91; border: 1px solid rgba(255,132,123,.2); border-radius: 6px; background: transparent; cursor: pointer; font-size: 8px; }
+.disconnect-button:hover { background: rgba(195,83,73,.15); }
+.publish-button { padding: 6px 8px; color: #80e8ce; border: 1px solid rgba(81,225,193,.25); border-radius: 6px; background: rgba(81,225,193,.08); cursor: pointer; font-size: 8px; }
+.publish-button:hover:not(:disabled) { background: rgba(81,225,193,.16); }
+.publish-button:disabled { opacity: .45; cursor: not-allowed; }
+.data-list { display: grid; margin: 15px 0; border-top: 1px solid var(--line); }
+.data-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px 3px; color: #cbd6e0; border-bottom: 1px solid rgba(148,171,195,.08); font-size: 10px; }
+.data-row small { display: block; max-width: 480px; overflow: hidden; margin-top: 5px; color: #738399; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.data-row strong { color: #87ddc4; font-size: 9px; font-weight: 500; text-align: right; }
 
 @media (min-width: 1500px) { .page-wrap { padding-top: 43px; } .metrics-grid { margin-top: 20px; margin-bottom: 18px; } }
 @media (max-width: 1050px) {
@@ -170,6 +222,9 @@ h1, h2, h3 { font-family: Manrope, "DM Sans", sans-serif; }
   .activity-panel { min-height: 270px; }
 }
 @media (max-width: 520px) {
+  .auth-card { padding: 25px 20px; }
+  .settings-panel { padding: 18px 14px; }
+  .policy-actions .auth-submit, .danger-action { width: 100%; }
   .sidebar { width: 54px; flex-basis: 54px; padding-inline: 5px; }
   .brand-icon { width: 35px; height: 35px; }
   .brand-mark { width: 28px; height: 28px; }

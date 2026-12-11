@@ -1,51 +1,55 @@
 # Development Status
 
-## Current milestones: Phases 1–3 foundation, persistence, and core domain
+## Current milestone
 
-**State:** Foundation, persistence, orchestration, content domain, Ollama adapter, JWT/PBKDF2 authentication, and publishing job foundations are implemented and verified. OAuth provider calls, scheduled workers, analytics ingestion, and production video remain incomplete or external-credential dependent.
+**State:** The application foundation, authenticated API, persistent content/task domains, YouTube trend discovery, provider OAuth, user-controlled automation policy, uploaded-media library, and an explicitly invoked YouTube upload path are implemented. The app is not a complete autonomous social media business: video rendering, Facebook publishing, reliable scheduled publishing, analytics, email, memory controls, and multiple production hardening areas remain.
 
-### Verified at start
+## Verified implementation
 
-- Repository contained only a minimal README and one initial commit.
-- No Phase 1 ZIP was available in the checkout or searched workspace paths.
-- Python 3.12.3, Node.js 26.13.0, and npm 11.20.0 are available.
-
-### This milestone
-
-- Added a responsive TRENDORA AI React/TypeScript dashboard, neural-trend mark, and favicon.
-- Added a configurable FastAPI service and public health endpoint.
-- Added all requested project continuity documents and local setup instructions.
-- Clearly show health loading/failure states and mark integrations/analytics unavailable.
-- Verified backend tests/lint, frontend production build, and a live local API request.
-- Added SQLAlchemy models and an initial Alembic migration for users/profiles, agent tasks, sourced trends, and memory.
-- Added SQLite/PostgreSQL engine configuration and a database readiness endpoint.
-- Verified migration upgrade, model parity, downgrade, and re-upgrade on SQLite.
-- Added persisted agent tasks, execution history, enforced transitions, idempotency, trends, strategies, scripts, and storyboards.
-- Added a real Ollama HTTP adapter that reports unavailable services explicitly.
-- Added Docker Compose and separate frontend/backend containers.
-- Added registration, login, bearer-token verification, RBAC role fields, and authentication tests.
-- Added platform account statuses and idempotent publishing job lifecycle models/routes.
+- Branded responsive React/TypeScript application with registration/login, account connections, automation policy, trends, content strategy/script generation, publishing jobs, and video library.
+- FastAPI and SQLAlchemy with SQLite/PostgreSQL configuration and Alembic migrations through `0011_publishing_media_asset`.
+- PBKDF2 password hashing, signed bearer tokens, authenticated user ownership checks, encrypted OAuth tokens, single-use/expiring OAuth state, and production secret validation.
+- Google and Meta official OAuth initiation/callback flows. YouTube account selection, authorized scopes, and credential persistence are implemented; live OAuth requires configured provider credentials.
+- YouTube Data API chart discovery persists measured snapshots and separates heuristic estimates from observed values.
+- Ollama structured script/storyboard generation uses schema validation and configured-topic restrictions.
+- Publishing permissions include manual/assisted/autonomous modes, platform/topic restrictions, daily caps, resource setting, and emergency stop. Account credentials cannot be exposed via the API.
+- MP4 uploads are size-capped, isolated by user, checksummed/deduplicated, container-box checked, and require a user rights attestation before publishing.
+- Official YouTube resumable-upload adapter and explicit publish endpoint use encrypted/refreshable OAuth tokens, private-by-default settings, one media asset per channel, and no automatic retry after uncertain provider delivery.
+- Dockerfiles, Compose services, persistent SQLite/media volume, environment template, Nginx response headers, and a separate trend-refresh worker are present.
+- Current offline checks: backend tests, Ruff, frontend production build, Alembic migration/parity check, and offline Compose YAML parsing.
 
 ## Feature completion matrix
 
-| Area | State | Evidence / limitation |
+| Area | State | Notes |
 |---|---|---|
-| Brand identity, responsive dashboard shell, navigation | Foundation implemented | Overview, navigation, status display, logo and favicon build successfully |
-| API configuration and health | Implemented | Public endpoint and CORS settings covered by tests |
-| Persistence and migrations | Foundation implemented | SQLAlchemy schema and SQLite migration tested; PostgreSQL connection not exercised |
-| Agent task contracts and orchestration | Implemented foundation | Idempotency, transitions, execution history and lifecycle tests pass |
-| Trends and content domain | Implemented foundation | Measured/estimated trend fields and strategy/script/storyboard APIs pass tests |
-| Ollama/Qwen-compatible generation | Implemented adapter | Calls Ollama only when reachable; unavailable state is returned honestly |
-| Video production | Not implemented | FFmpeg/Whisper/TTS/media pipeline remains |
-| Facebook / YouTube, publishing, analytics | Awaiting implementation and external authorization | No provider is connected |
-| Authentication, email, scheduling | Not implemented | Security/session foundation and SMTP are not production-ready |
-| Docker deployment | Implemented foundation | Compose and container definitions exist; live cloud infrastructure not provisioned |
-| Publishing job control | Implemented foundation | Account authorization, idempotency, approval/queue transitions and tests pass; no real Meta/Google API call |
+| Brand and authenticated dashboard | Partially implemented | Working API-backed screens exist; full navigation, accessibility and light theme remain |
+| Authentication and tenant boundaries | Foundation implemented | PBKDF2/JWT and ownership tests; production RBAC/session lifecycle and rate limiting remain |
+| Database and migrations | Implemented foundation | SQLite migration/parity verified through `0011`; PostgreSQL runtime not exercised |
+| Agent tasks and orchestration | Partially implemented | Durable contracts/lifecycle exist; no general-purpose autonomous agent executor |
+| Trend intelligence | Partially implemented | Real YouTube chart API adapter and history; Google Trends/Meta insights and scoring validation remain |
+| Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation; no fact verification, rights agent, or quality gate |
+| Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation; no independent license verification or object storage |
+| Video production | Not implemented | No rendering, image/stock selection, voice/TTS, captions, thumbnails, or automated QC |
+| YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
+| Facebook OAuth and publishing | OAuth foundation only | Connection flow exists; Reel publishing executor is not implemented |
+| Scheduling/autonomy | Partially implemented | Policy and trend-refresh worker exist; no durable scheduled publishing/recovery worker |
+| Analytics and learning | Not implemented | No provider analytics ingestion or strategy learning |
+| Email and notifications | Not implemented | SMTP configuration and delivery handling absent |
+| Memory controls | Not implemented | Memory table exists; no user CRUD/export/deletion/retrieval UI |
+| Deployment/backup | Foundation only | Compose configuration exists; Docker daemon/cloud/HTTPS/backup runtime not verified |
 
-### Next exact development task
+## External blockers and limitations
 
-Before the next session: complete authentication/RBAC, scheduling and publishing permission models, official social OAuth adapters, SMTP notification delivery, video rendering, and final deployment verification.
+- No Google/Meta app credentials, authorized production accounts, or provider quotas were available, so no live OAuth, trend API, or publishing request has been verified.
+- A user must explicitly confirm media rights; TRENDORA AI does not independently validate a license.
+- Docker Compose CLI/runtime was unavailable; only YAML parsing was used.
+- FFmpeg and TTS tooling were not available during the prior environment check.
+- Provider failures after an upload starts may be ambiguous. Such jobs are not automatically retried; verify the destination channel before taking another action.
+
+## Next exact development task
+
+Implement a bounded FFmpeg video-rendering worker that converts owned, rights-attested media/storyboard inputs into a verified vertical MP4; keep rendering status and resource limits persisted and test the pipeline without claiming TTS or licensed-stock sourcing is complete.
 
 ## Completion policy
 
-A feature is complete only after implementation, integration, and tests are verified. See `API_INTEGRATION_STATUS.md` for external authorization dependencies and `TEST_REPORT.md` for the latest executed checks.
+A feature is complete only after implementation, integration, and tests are verified. See `API_INTEGRATION_STATUS.md` for provider gates and `TEST_REPORT.md` for checks actually run.
