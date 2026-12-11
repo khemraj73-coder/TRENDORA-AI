@@ -16,3 +16,5 @@ frontend/.env.local
 *.sqlite3
 
 pytest-of-*/
+tmp*/
+_debug_*.py
