@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.analytics import (
     AnalyticsError,
     fetch_facebook_metrics,
+    fetch_youtube_analytics_metrics,
     fetch_youtube_metrics,
 )
 from app.config import get_settings
@@ -42,6 +43,7 @@ async def sync_job_analytics(
     *,
     fetch_youtube=fetch_youtube_metrics,
     fetch_facebook=fetch_facebook_metrics,
+    fetch_analytics=fetch_youtube_analytics_metrics,
     refresh_fn=refresh_access_token,
 ) -> AnalyticsSnapshot:
     if job.status != "succeeded" or not job.external_post_id:
@@ -116,6 +118,36 @@ async def sync_job_analytics(
     db.add(snapshot)
     db.commit()
     db.refresh(snapshot)
+
+    # Channel-level watch-time totals when the Analytics scope was granted.
+    # Best-effort: a failure here never invalidates the video snapshot.
+    analytics_scope = "https://www.googleapis.com/auth/yt-analytics.readonly"
+    if job.platform == "youtube" and analytics_scope in (account.authorized_scopes or []):
+        try:
+            end = datetime.now(UTC).date()
+            start = end - timedelta(days=28)
+            async with httpx.AsyncClient(timeout=20) as client:
+                channel_metrics = await fetch_analytics(
+                    access_token=access_token,
+                    client=client,
+                    start_date=start.isoformat(),
+                    end_date=end.isoformat(),
+                )
+            db.add(
+                AnalyticsSnapshot(
+                    user_id=user.id,
+                    publishing_job_id=job.id,
+                    platform=job.platform,
+                    external_post_id=f"channel-analytics:{account.external_account_id or 'mine'}",
+                    metrics=channel_metrics,
+                    source="youtube_analytics_channel",
+                    observed_at=datetime.now(UTC),
+                )
+            )
+            db.commit()
+        except (AnalyticsError, ValueError):
+            db.rollback()
+
     return snapshot
 
 
@@ -185,6 +217,66 @@ def build_insights(db: Session, user: User) -> dict[str, Any]:
             for item in ranked[:5]
         ],
     }
+
+
+def run_learning_cycle(db: Session, user: User) -> list[str]:
+    """Replace prior learning observations with fresh measured summaries.
+
+    Observations are deterministic aggregates over provider-measured data.
+    They are stored as unverified agent memory (never as user preferences)
+    so the planner can reference measured patterns without inventing facts.
+    """
+
+    from app.models import MemoryEntry
+
+    insights = build_insights(db, user)
+    audience = build_audience_insights(db, user)
+
+    db.query(MemoryEntry).filter(
+        MemoryEntry.user_id == user.id,
+        MemoryEntry.origin == "learning_agent",
+    ).delete(synchronize_session=False)
+
+    observations: list[str] = []
+    if insights["posts_with_metrics"] == 0:
+        observations.append(
+            "No measured post metrics yet; learning cycle found nothing to summarise."
+        )
+    else:
+        observations.append(
+            f"Measured across {insights['posts_with_metrics']} post(s): "
+            f"{insights['total_views']} total views."
+        )
+        if insights["average_engagement_rate"] is not None:
+            observations.append(
+                f"Average engagement rate (measured): {insights['average_engagement_rate']:.1%}."
+            )
+        for entry in audience["languages"]:
+            if entry["measured_views"] > 0 and entry["script_count"] > 0:
+                per_script = round(entry["measured_views"] / entry["script_count"])
+                observations.append(
+                    f"{entry['language']} scripts: ~{per_script} measured views per script "
+                    f"across {entry['script_count']} script(s)."
+                )
+        if insights["top_posts"]:
+            top = insights["top_posts"][0]
+            observations.append(
+                f"Top measured post so far: {top['platform']} {top['external_post_id']}."
+            )
+
+    for text in observations[:10]:
+        db.add(
+            MemoryEntry(
+                user_id=user.id,
+                category="learning",
+                content=text,
+                origin="learning_agent",
+                is_verified_user_preference=False,
+                confidence=0.7,
+            )
+        )
+    db.commit()
+    return observations
 
 
 def build_audience_insights(db: Session, user: User) -> dict[str, Any]:

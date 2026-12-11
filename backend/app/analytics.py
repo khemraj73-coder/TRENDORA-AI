@@ -59,6 +59,62 @@ async def fetch_youtube_metrics(
     return metrics
 
 
+async def fetch_youtube_analytics_metrics(
+    *,
+    access_token: str,
+    client: httpx.AsyncClient,
+    start_date: str,
+    end_date: str,
+) -> dict[str, Any]:
+    """Channel-level watch-time totals (requires yt-analytics.readonly scope)."""
+
+    try:
+        response = await client.get(
+            "https://youtubeanalytics.googleapis.com/v2/reports",
+            params={
+                "ids": "channel==MINE",
+                "startDate": start_date,
+                "endDate": end_date,
+                "metrics": (
+                    "views,estimatedMinutesWatched,averageViewDuration,"
+                    "likes,comments,shares,subscribersGained"
+                ),
+            },
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPError as exc:
+        raise AnalyticsError("youtube_analytics_failed", "YouTube Analytics request failed.") from exc
+    except ValueError as exc:
+        raise AnalyticsError("youtube_analytics_failed", "YouTube Analytics returned invalid data.") from exc
+
+    headers = [column.get("name") for column in payload.get("columnHeaders", []) if isinstance(column, dict)]
+    rows = payload.get("rows") or []
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], list):
+        raise AnalyticsError("youtube_analytics_empty", "YouTube Analytics returned no rows.")
+    values = rows[0]
+    mapping = {
+        "views": "view_count",
+        "estimatedMinutesWatched": "estimated_minutes_watched",
+        "averageViewDuration": "average_view_duration_seconds",
+        "likes": "like_count",
+        "comments": "comment_count",
+        "shares": "share_count",
+        "subscribersGained": "subscribers_gained",
+    }
+    metrics: dict[str, Any] = {}
+    for index, name in enumerate(headers):
+        mapped = mapping.get(str(name))
+        if mapped and index < len(values):
+            parsed = _int_or_none(values[index])
+            if parsed is not None:
+                metrics[mapped] = parsed
+    if not metrics:
+        raise AnalyticsError("youtube_analytics_empty", "YouTube Analytics returned no usable metrics.")
+    return metrics
+
+
 async def fetch_facebook_metrics(
     *,
     access_token: str,

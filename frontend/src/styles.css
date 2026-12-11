@@ -258,3 +258,27 @@ h1, h2, h3 { font-family: Manrope, "DM Sans", sans-serif; }
   .page-footer { font-size: 7px; }
   .placeholder-panel { padding: 25px 17px; }
 }
+
+/* Light theme (toggled via data-theme on <html>) */
+:root[data-theme="light"] {
+  color-scheme: light;
+  color: #16233a;
+  --surface: #f5f7fb;
+  --panel: #ffffff;
+  --panel-soft: #eef2f8;
+  --line: rgba(22, 35, 58, .14);
+  --muted: #5b6b82;
+  --soft: #334155;
+}
+:root[data-theme="light"] body { background: #f5f7fb; }
+:root[data-theme="light"] .app-shell { background: #f5f7fb; }
+:root[data-theme="light"] .sidebar { background: rgba(255, 255, 255, .96); }
+:root[data-theme="light"] .panel,
+:root[data-theme="light"] .metric-card,
+:root[data-theme="light"] .settings-panel { background: #ffffff; }
+:root[data-theme="light"] .settings-panel > h2,
+:root[data-theme="light"] .settings-panel > h3 { color: #16233a; }
+:root[data-theme="light"] .settings-panel > p { color: #52637c; }
+:root[data-theme="light"] .topbar { color: #16233a; }
+:root[data-theme="light"] .secondary-action { background: #eef2f8; color: #16233a; }
+:root[data-theme="light"] .auth-submit { color: #06281f; }

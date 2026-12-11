@@ -25,10 +25,12 @@ from app.analytics_service import (
     AnalyticsSyncError,
     build_audience_insights,
     build_insights,
+    run_learning_cycle,
     sync_job_analytics,
 )
 from app.auth import (
     LoginRequest,
+    PasswordChangeRequest,
     PasswordResetConfirm,
     PasswordResetRequest,
     RegisterRequest,
@@ -56,7 +58,9 @@ from app.email_service import (
     smtp_configured,
 )
 from app.facebook_publisher import publish_reel
+from app.facebook_signals import FacebookSignalsError, fetch_page_post_signals
 from app.google_trends import GoogleTrendsError, discover_google_trends
+from app.image_generation import ImageGenerationError, generate_image_bytes, image_sha256
 from app.media import RightsConfirmation
 from app.memory import MemoryCreate, MemoryUpdate, serialize_memory
 from app.models import (
@@ -71,6 +75,7 @@ from app.models import (
     PasswordResetToken,
     PlatformAccount,
     PublishingJob,
+    RateLimitBucket,
     RenderJob,
     Script,
     Storyboard,
@@ -104,6 +109,7 @@ from app.stock_media import (
     search_stock_videos,
     validate_download_url,
 )
+from app.storage import LocalStorage, get_storage
 from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
@@ -137,9 +143,65 @@ import threading as _threading
 
 from fastapi import Request as _Request
 from fastapi.responses import JSONResponse as _JSONResponse
+from sqlalchemy.exc import IntegrityError as _IntegrityError
+from sqlalchemy.exc import SQLAlchemyError as _SQLAlchemyError
 
-_auth_hits: dict[tuple[str, int], int] = {}
-_auth_hits_lock = _threading.Lock()
+_rate_table_ready = False
+_rate_table_lock = _threading.Lock()
+
+
+def _ensure_rate_table() -> None:
+    global _rate_table_ready
+    if _rate_table_ready:
+        return
+    with _rate_table_lock:
+        if _rate_table_ready:
+            return
+        RateLimitBucket.__table__.create(bind=engine, checkfirst=True)
+        _rate_table_ready = True
+
+
+def _increment_rate_bucket(bucket_key: str, window_start: int) -> int:
+    from app.database import SessionLocal
+
+    _ensure_rate_table()
+    with SessionLocal() as rate_db:
+        bucket = (
+            rate_db.query(RateLimitBucket)
+            .filter(RateLimitBucket.bucket_key == bucket_key)
+            .first()
+        )
+        if bucket is None or bucket.window_start != window_start:
+            if bucket is None:
+                rate_db.add(
+                    RateLimitBucket(
+                        bucket_key=bucket_key,
+                        window_start=window_start,
+                        count=1,
+                    )
+                )
+            else:
+                bucket.window_start = window_start
+                bucket.count = 1
+            try:
+                rate_db.commit()
+                return 1
+            except _IntegrityError:
+                rate_db.rollback()
+        bucket = (
+            rate_db.query(RateLimitBucket)
+            .filter(RateLimitBucket.bucket_key == bucket_key)
+            .first()
+        )
+        if bucket is None:
+            return 1
+        if bucket.window_start != window_start:
+            bucket.window_start = window_start
+            bucket.count = 1
+        else:
+            bucket.count = int(bucket.count or 0) + 1
+        rate_db.commit()
+        return int(bucket.count)
 
 
 @app.middleware("http")
@@ -147,13 +209,11 @@ async def auth_rate_limit(request: _Request, call_next):
     if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/register"} and request.method == "POST":
         minute = int(datetime.now(UTC).timestamp() // 60)
         client_ip = request.client.host if request.client else "unknown"
-        key = (client_ip, minute)
-        with _auth_hits_lock:
-            count = _auth_hits.get(key, 0) + 1
-            _auth_hits[key] = count
-            if len(_auth_hits) > 10000:
-                _auth_hits.clear()
-                _auth_hits[key] = count
+        bucket_key = f"{client_ip}:{request.url.path}"
+        try:
+            count = await run_in_threadpool(_increment_rate_bucket, bucket_key, minute)
+        except _SQLAlchemyError:
+            count = 0  # fail open: rate limiting must not break authentication
         if count > settings.auth_rate_limit_per_minute:
             return _JSONResponse(
                 status_code=429,
@@ -342,10 +402,27 @@ def confirm_password_reset(
     if not user or not user.is_active:
         raise HTTPException(status_code=400, detail={"error": "invalid_or_expired_token"})
     user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
     reset.used_at = now
     record_audit(db, user.id, "password_reset_completed", {})
     db.commit()
     return {"status": "password_updated"}
+
+
+@app.post("/api/v1/auth/password/change", tags=["auth"])
+def change_password(
+    payload: PasswordChangeRequest,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail={"error": "invalid_current_password"})
+    user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
+    record_audit(db, user.id, "password_changed", {})
+    db.commit()
+    db.refresh(user)
+    return {"status": "password_updated", "access_token": create_access_token(user)}
 
 
 def create_oauth_authorization(platform: str, user: User, db: Session) -> dict:
@@ -358,6 +435,7 @@ def create_oauth_authorization(platform: str, user: User, db: Session) -> dict:
         scopes = [
             "https://www.googleapis.com/auth/youtube.upload",
             "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/yt-analytics.readonly",
         ]
         if not client_id or not settings.google_client_secret:
             raise HTTPException(status_code=503, detail={"error": "google_oauth_not_configured"})
@@ -918,6 +996,157 @@ async def discover_google_trends_endpoint(
         output.append(serialize_trend(trend))
     db.commit()
     return {"items_returned": len(records), "new_records": created, "trends": output}
+
+
+class FacebookDiscoverRequest(BaseModel):
+    account_id: UUID
+
+
+@app.post("/api/v1/trends/discover/facebook", tags=["trends"])
+async def discover_facebook_trends(
+    payload: FacebookDiscoverRequest,
+    user: Annotated[User, Depends(require_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    account = db.get(PlatformAccount, payload.account_id)
+    if not account or account.user_id != user.id or account.platform != "facebook":
+        raise HTTPException(status_code=404, detail={"error": "platform_account_not_found"})
+    if account.status != "authorized" or not account.external_account_id:
+        raise HTTPException(status_code=409, detail={"error": "facebook_account_not_authorized"})
+    credential = (
+        db.query(OAuthCredential)
+        .filter(OAuthCredential.platform_account_id == account.id)
+        .first()
+    )
+    if not credential:
+        raise HTTPException(status_code=409, detail={"error": "facebook_credentials_unavailable"})
+    try:
+        access_token = TokenVault().decrypt(credential.encrypted_access_token)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail={"error": "facebook_authorization_unavailable"}) from exc
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            records = await fetch_page_post_signals(
+                access_token=access_token,
+                page_id=account.external_account_id,
+                client=client,
+                api_version=settings.meta_api_version,
+            )
+    except FacebookSignalsError as exc:
+        raise HTTPException(status_code=502, detail={"error": exc.code}) from exc
+
+    observed_at = datetime.now(UTC)
+    created = 0
+    output: list[dict] = []
+    for record in records:
+        existing = (
+            db.query(TrendRecord)
+            .filter(
+                TrendRecord.source == "facebook_page",
+                TrendRecord.source_record_id == record["source_record_id"],
+            )
+            .first()
+        )
+        if existing:
+            existing.measured_data = record["measured_data"]
+            existing.observed_at = observed_at
+            output.append(serialize_trend(existing))
+            continue
+        trend = TrendRecord(
+            source="facebook_page",
+            source_record_id=record["source_record_id"],
+            topic=record["topic"],
+            category=None,
+            source_url=record["source_url"],
+            measured_data=record["measured_data"],
+            confidence_estimate=None,
+            opportunity_score_estimate=None,
+            observed_at=observed_at,
+        )
+        db.add(trend)
+        db.flush()
+        db.add(TrendSnapshot(trend_id=trend.id, measured_data=record["measured_data"], observed_at=observed_at))
+        created += 1
+        output.append(serialize_trend(trend))
+    db.commit()
+    return {"items_returned": len(records), "new_records": created, "trends": output}
+
+
+class ImageGenerateRequest(BaseModel):
+    prompt: str = Field(default="", max_length=500)
+    storyboard_id: UUID | None = None
+    width: int = Field(default=1080, ge=256, le=3840)
+    height: int = Field(default=1920, ge=256, le=3840)
+    seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
+
+
+@app.post("/api/v1/images/generate", tags=["media"], status_code=201)
+async def generate_image_endpoint(
+    payload: ImageGenerateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    prompt = payload.prompt.strip()
+    if payload.storyboard_id:
+        storyboard = db.get(Storyboard, payload.storyboard_id)
+        if not storyboard:
+            raise HTTPException(status_code=404, detail={"error": "storyboard_not_found"})
+        script = db.get(Script, storyboard.script_id)
+        if not script or script.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "storyboard_not_found"})
+        if not prompt and storyboard.scenes:
+            first_scene = storyboard.scenes[0]
+            if isinstance(first_scene, dict):
+                prompt = str(first_scene.get("visual_description") or "").strip()
+    if len(prompt) < 3:
+        raise HTTPException(status_code=422, detail={"error": "prompt_required"})
+
+    try:
+        data = await run_in_threadpool(
+            generate_image_bytes,
+            prompt,
+            width=payload.width,
+            height=payload.height,
+            seed=payload.seed,
+            max_bytes=settings.image_generation_max_bytes,
+        )
+    except ImageGenerationError as exc:
+        status = 413 if exc.code == "image_too_large" else 502
+        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+
+    image_id = uuid4()
+    storage_key = f"images/{image_id}.jpg"
+    storage = get_storage()
+    if isinstance(storage, LocalStorage):
+        await run_in_threadpool(storage.write_bytes, storage_key, data)
+    else:
+        await run_in_threadpool(storage.write_bytes, storage_key, data)
+
+    digest = image_sha256(data)
+    existing = db.query(MediaAsset).filter(
+        MediaAsset.user_id == user.id,
+        MediaAsset.sha256 == digest,
+    ).first()
+    if existing:
+        return serialize_media_asset(existing)
+
+    asset = MediaAsset(
+        id=image_id,
+        user_id=user.id,
+        original_filename=f"{prompt[:60].strip() or 'ai-image'}.jpg",
+        content_type="image/jpeg",
+        size_bytes=len(data),
+        sha256=digest,
+        storage_key=storage_key,
+        provenance="ai_generated",
+        rights_status="user_confirmed",
+        rights_note="AI-generated via Pollinations free image service; verify current terms before commercial distribution.",
+    )
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return serialize_media_asset(asset)
 
 
 class StockSearchRequest(BaseModel):
@@ -1699,6 +1928,17 @@ def read_analytics_insights(
     user: Annotated[User, Depends(require_user)],
 ) -> dict:
     return build_insights(db, user)
+
+
+@app.post("/api/v1/analytics/learn", tags=["analytics"])
+def run_analytics_learning(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    observations = run_learning_cycle(db, user)
+    record_audit(db, user.id, "analytics_learning_cycle", {"observations": len(observations)})
+    db.commit()
+    return {"observations": observations}
 
 
 @app.get("/api/v1/audience/insights", tags=["audience"])

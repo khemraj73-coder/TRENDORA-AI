@@ -7,6 +7,7 @@ audio.
 """
 
 import importlib.util
+import os
 import re
 import shutil
 import struct
@@ -49,15 +50,16 @@ def synthesize_narration(
         "--output_file",
         str(output_path),
     ]
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     try:
         result = subprocess.run(  # fixed argv, never a shell
             command,
-            input=text,
+            input=text.encode("utf-8"),
             capture_output=True,
-            text=True,
             timeout=timeout_seconds,
             check=False,
             shell=False,
+            env=env,
         )
     except subprocess.TimeoutExpired as exc:
         raise VoiceError("tts_timeout") from exc

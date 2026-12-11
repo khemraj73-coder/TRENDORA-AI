@@ -10,7 +10,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.analytics import fetch_facebook_metrics, fetch_youtube_metrics
-from app.analytics_service import AnalyticsSyncError, sync_job_analytics
+from app.analytics_service import AnalyticsSyncError, run_learning_cycle, sync_job_analytics
 from app.config import get_settings
 from app.database import SessionLocal
 from app.facebook_publisher import publish_reel
@@ -308,6 +308,7 @@ def sync_all_analytics() -> dict[str, int]:
             )
             job_ids = [job.id for job in jobs]
 
+        synced_user_ids: set = set()
         for job_id in job_ids:
             counts["processed"] += 1
             try:
@@ -328,6 +329,7 @@ def sync_all_analytics() -> dict[str, int]:
                         )
                     )
                     counts["succeeded"] += 1
+                    synced_user_ids.add(user.id)
             except AnalyticsSyncError as exc:
                 counts["failed"] += 1
                 logger.warning(
@@ -337,6 +339,15 @@ def sync_all_analytics() -> dict[str, int]:
             except (SQLAlchemyError, RuntimeError):
                 counts["failed"] += 1
                 logger.exception("Analytics sync worker error", extra={"job_id": str(job_id)})
+
+        for user_id in synced_user_ids:
+            try:
+                with SessionLocal() as db:
+                    user = db.get(User, user_id)
+                    if user:
+                        run_learning_cycle(db, user)
+            except SQLAlchemyError:
+                logger.exception("Learning cycle failed", extra={"user_id": str(user_id)})
     except SQLAlchemyError:
         logger.exception("Analytics sync poll failed")
     return counts

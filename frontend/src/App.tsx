@@ -208,6 +208,12 @@ function App() {
   const [apiError, setApiError] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [authToken, setAuthToken] = useState<string | null>(() => sessionStorage.getItem("trendora_token"));
+  const [theme, setTheme] = useState<string>(() => localStorage.getItem("trendora_theme") || "dark");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("trendora_theme", theme);
+  }, [theme]);
   const [user, setUser] = useState<User | null>(null);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authBusy, setAuthBusy] = useState(false);
@@ -254,6 +260,10 @@ function App() {
   const [stockQuery, setStockQuery] = useState("");
   const [stockResults, setStockResults] = useState<StockResult[]>([]);
   const [stockBusyId, setStockBusyId] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [imagePrompt, setImagePrompt] = useState("");
+  const [imageBusy, setImageBusy] = useState(false);
   const [trendMessage, setTrendMessage] = useState("");
   const [pageError, setPageError] = useState("");
   const [dashboardCounts, setDashboardCounts] = useState<DashboardCounts | null>(null);
@@ -805,6 +815,82 @@ function App() {
     setEmailMessage(`Weekly report sent to ${data.recipient ?? user?.email ?? "your account"} (${data.posts_with_metrics ?? 0} measured posts).`);
   }
 
+  async function changePassword(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPageError("");
+    setEmailMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/auth/password/change`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    });
+    const data = await response.json() as { access_token?: string; detail?: { error?: string } };
+    if (!response.ok) {
+      setEmailMessage((data.detail?.error ?? "password change failed").replace(/_/g, " "));
+      return;
+    }
+    if (data.access_token) {
+      sessionStorage.setItem("trendora_token", data.access_token);
+      setAuthToken(data.access_token);
+    }
+    setCurrentPassword("");
+    setNewPassword("");
+    setEmailMessage("Password changed. Other sessions were signed out.");
+  }
+
+  async function generateSceneImage(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPageError("");
+    setImageBusy(true);
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    try {
+      const response = await fetch(`${apiBase}/api/v1/images/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ prompt: imagePrompt, width: 1080, height: 1920 }),
+      });
+      const data = await response.json() as MediaAsset & { detail?: { error?: string } };
+      if (!response.ok) throw new Error(data.detail?.error?.replace(/_/g, " ") || "Image generation failed.");
+      setMediaAssets((assets) => [data, ...assets.filter((item) => item.id !== data.id)]);
+      setPublishMessage(`AI image saved: ${data.original_filename}`);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Image generation failed.");
+    } finally {
+      setImageBusy(false);
+    }
+  }
+
+  async function discoverFacebookTrends() {
+    setPageError("");
+    setTrendMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const headers = { Authorization: `Bearer ${authToken}` };
+    const accountsResponse = await fetch(`${apiBase}/api/v1/platform-accounts`, { headers });
+    if (!accountsResponse.ok) {
+      setPageError("Could not load connected accounts.");
+      return;
+    }
+    const accounts = await accountsResponse.json() as PlatformAccount[];
+    const page = accounts.find((account) => account.platform === "facebook" && account.status === "authorized");
+    if (!page) {
+      setPageError("Connect a Facebook Page first (Connections page), then discover its post signals.");
+      return;
+    }
+    const response = await fetch(`${apiBase}/api/v1/trends/discover/facebook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ account_id: page.id }),
+    });
+    const data = await response.json() as { items_returned?: number; new_records?: number; detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Facebook signal discovery failed.");
+      return;
+    }
+    setTrendMessage(`Facebook Page signals: ${data.items_returned ?? 0} post(s), ${data.new_records ?? 0} new record(s).`);
+    setRefresh((value) => value + 1);
+  }
+
   async function runCommand(event: import("react").FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPageError("");
@@ -1055,6 +1141,7 @@ function App() {
             <span className={`api-indicator ${apiError ? "offline" : health ? "online" : ""}`}>
               <i />{apiError ? "API unavailable" : health ? "API connected" : "Connecting"}
             </span>
+            <button type="button" className="icon-button" aria-label="Toggle light or dark theme" onClick={() => setTheme((value) => value === "light" ? "dark" : "light")}>{theme === "light" ? "☀" : "☾"}</button>
             <button type="button" className="icon-button" aria-label="Refresh API status" onClick={() => { setHealth(null); setRefresh((value) => value + 1); }}>↻</button>
             <button type="button" className="top-avatar top-avatar-button" aria-label="Sign out" onClick={signOut}>{user.display_name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</button>
           </div>
@@ -1177,6 +1264,7 @@ function App() {
                 <button type="button" className="auth-submit" onClick={() => void discoverYouTubeTrends()}>Discover via YouTube Data API <span>→</span></button>
                 <label>Google Trends keywords (comma-separated, Nepal, last 24h)<input value={googleKeywords} onChange={(event) => setGoogleKeywords(event.target.value)} placeholder="e.g. AI technology, cricket" /></label>
                 <button type="button" className="text-button" onClick={() => void discoverGoogleTrendsList()}>Measure Google Trends interest <span>→</span></button>
+                <button type="button" className="text-button" onClick={() => void discoverFacebookTrends()}>Discover Facebook Page signals <span>→</span></button>
                 <button type="button" className="text-button" onClick={() => setRefresh((value) => value + 1)}>Refresh records <span>↻</span></button>
               </div>
             </section>
@@ -1223,6 +1311,12 @@ function App() {
                   <button type="submit" className="auth-submit">Search stock <span>→</span></button>
                 </form>
                 {stockResults.length > 0 && <div className="data-list">{stockResults.map((result) => <div className="data-row" key={result.id}><span>{stockQuery}<small>{result.width}×{result.height}{result.duration_seconds ? ` · ${result.duration_seconds}s` : ""} · Pexels License</small></span><button type="button" className="publish-button" disabled={stockBusyId === result.id} onClick={() => void downloadStockVideo(result)}>{stockBusyId === result.id ? "Saving…" : "Save to library"}</button></div>)}</div>}
+                <h3>AI scene image (Pollinations)</h3>
+                <p>Generate a vertical AI image from a prompt and save it to your library. Verify the service terms before commercial distribution.</p>
+                <form className="policy-form" onSubmit={(event) => void generateSceneImage(event)}>
+                  <label>Image prompt<input required minLength={3} value={imagePrompt} onChange={(event) => setImagePrompt(event.target.value)} placeholder="e.g. Himalayan village at sunrise, cinematic" /></label>
+                  <button type="submit" className="auth-submit" disabled={imageBusy}>{imageBusy ? "Generating…" : "Generate image"} <span>✦</span></button>
+                </form>
                 <h3>Your uploaded videos</h3>
                 <label>YouTube channel<select value={selectedYoutubeAccount} onChange={(event) => setSelectedYoutubeAccount(event.target.value)}><option value="">Select an authorized channel</option>{accounts.filter((account) => account.platform === "youtube" && account.status === "authorized").map((account) => <option value={account.id} key={account.id}>{account.display_name}</option>)}</select></label>
                 <label>YouTube title<input maxLength={100} value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></label>
@@ -1361,7 +1455,14 @@ function App() {
                   <button type="button" className="auth-submit" onClick={() => setActive("Settings")}>Open Automation &amp; Safety <span>→</span></button>
                   <button type="button" className="danger-action" onClick={() => void emergencyStop()}>Emergency stop now</button>
                 </div>
-                <p>Password resets are available via <code>POST /api/v1/auth/password-reset/request</code> (generic response, token emailed when SMTP is configured).</p>
+                <form className="policy-form" onSubmit={(event) => void changePassword(event)}>
+                  <h3>Change password</h3>
+                  <label>Current password<input type="password" required minLength={12} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" /></label>
+                  <label>New password<input type="password" required minLength={12} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" /></label>
+                  <button type="submit" className="auth-submit">Update password <span>→</span></button>
+                  <small>Changing your password signs out all other sessions immediately.</small>
+                </form>
+                <p>Password resets are also available via <code>POST /api/v1/auth/password-reset/request</code> (generic response, token emailed when SMTP is configured).</p>
               </div>
             </section>
           ) : active === "About TRENDORA AI" ? (

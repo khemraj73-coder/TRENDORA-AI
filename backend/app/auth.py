@@ -40,6 +40,13 @@ class PasswordResetRequest(BaseModel):
     email: EmailStr
 
 
+class PasswordChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=12, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
 class PasswordResetConfirm(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,6 +80,7 @@ def create_access_token(user: User) -> str:
     payload = {
         "sub": str(user.id),
         "role": user.role,
+        "tv": int(getattr(user, "token_version", 0) or 0),
         "exp": expires,
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
@@ -93,6 +101,9 @@ def require_user(
     user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail={"error": "inactive_or_unknown_user"})
+    token_version = payload.get("tv")
+    if token_version is not None and int(token_version) != int(getattr(user, "token_version", 0) or 0):
+        raise HTTPException(status_code=401, detail={"error": "token_revoked"})
     return user
 
 

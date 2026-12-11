@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     whisper_timeout_seconds: Annotated[int, Field(ge=10, le=1800)] = 300
     tts_device: str = "cpu"
     pexels_api_key: str = ""
+    object_storage_bucket: str = ""
+    image_generation_max_bytes: Annotated[int, Field(ge=100_000, le=100_000_000)] = 10_000_000
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

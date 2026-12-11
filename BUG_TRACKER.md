@@ -8,10 +8,10 @@
 - **Uncertain YouTube upload delivery requires manual review.** Provider timeout after upload starts may mean the video was accepted; such jobs are not retried automatically. Check the channel before a manual recovery.
 - **No independent rights/license verification.** The current checkbox is a user attestation; it does not validate the claim.
 - **Premium TTS engines are not installed by default.** Kokoro/Chatterbox are optional extras with heavy torch stacks; without them narration falls back according to the selected engine and reports `<engine>_not_configured`. Nepali narration is Piper-only (lower quality) because Kokoro/Chatterbox do not support `ne`.
-- **Analytics lacks watch-time/retention.** Those metrics need the YouTube Analytics API scope (`yt-analytics.readonly`), which is not currently requested during OAuth.
+- **Watch-time is channel-level only.** The Analytics scope is now requested at OAuth and channel totals (estimated minutes, average view duration) are snapshotted alongside per-video metrics; per-video retention curves are not fetched.
 - **No live provider verification.** Google/Meta OAuth, trend discovery, and upload require provider credentials and approved accounts that are not configured in the environment.
 - **Docker runtime unverified.** Docker Compose CLI/plugin was unavailable. YAML parsing is not equivalent to container startup.
 - **Starlette/httpx test-client deprecation warning.** Backend tests pass, but upstream recommends moving to `httpx2` when compatible with the project's pinned dependency ranges.
-- **Auth rate limiting is per-process memory.** It resets on restart and does not coordinate across instances; a shared store is required at scale.
+- **Auth rate limiting is DB-backed** (`rate_limit_buckets`) so instances sharing a database coordinate; it fails open on database errors by design.
 
 No confirmed duplicate-publish or cross-tenant exposure was observed in the offline test suite. Re-run security and migration checks before each production deployment.
