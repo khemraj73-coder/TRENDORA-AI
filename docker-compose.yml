@@ -1,0 +1,30 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENVIRONMENT: production
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/trendora.sqlite3}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-khemraj73@gmail.com}
+    volumes:
+      - trendora_data:/app/data
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  trendora_data:

@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     app_environment: str = "development"
     contact_email: str = "khemraj73@gmail.com"
     database_url: str = "sqlite:///./trendora.sqlite3"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:7b"
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

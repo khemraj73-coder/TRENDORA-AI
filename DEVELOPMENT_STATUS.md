@@ -1,8 +1,8 @@
 # Development Status
 
-## Current milestones: Phase 1 — Foundation and branding; persistence foundation
+## Current milestones: Phases 1–3 foundation, persistence, and core domain
 
-**State:** Foundation and initial persistence schema complete and verified. Higher-level product features remain incomplete.
+**State:** Foundation, persistence, orchestration, content domain, and Ollama adapter foundations are implemented and verified. Publishing, OAuth, authentication, scheduled workers, and production video remain incomplete or external-credential dependent.
 
 ### Verified at start
 
@@ -20,6 +20,9 @@
 - Added SQLAlchemy models and an initial Alembic migration for users/profiles, agent tasks, sourced trends, and memory.
 - Added SQLite/PostgreSQL engine configuration and a database readiness endpoint.
 - Verified migration upgrade, model parity, downgrade, and re-upgrade on SQLite.
+- Added persisted agent tasks, execution history, enforced transitions, idempotency, trends, strategies, scripts, and storyboards.
+- Added a real Ollama HTTP adapter that reports unavailable services explicitly.
+- Added Docker Compose and separate frontend/backend containers.
 
 ## Feature completion matrix
 
@@ -28,14 +31,17 @@
 | Brand identity, responsive dashboard shell, navigation | Foundation implemented | Overview, navigation, status display, logo and favicon build successfully |
 | API configuration and health | Implemented | Public endpoint and CORS settings covered by tests |
 | Persistence and migrations | Foundation implemented | SQLAlchemy schema and SQLite migration tested; PostgreSQL connection not exercised |
-| Agent task contracts and orchestration | Not implemented | Next milestone |
-| AI, agents, trends, content generation, video | Not implemented | No simulated outputs |
+| Agent task contracts and orchestration | Implemented foundation | Idempotency, transitions, execution history and lifecycle tests pass |
+| Trends and content domain | Implemented foundation | Measured/estimated trend fields and strategy/script/storyboard APIs pass tests |
+| Ollama/Qwen-compatible generation | Implemented adapter | Calls Ollama only when reachable; unavailable state is returned honestly |
+| Video production | Not implemented | FFmpeg/Whisper/TTS/media pipeline remains |
 | Facebook / YouTube, publishing, analytics | Awaiting implementation and external authorization | No provider is connected |
-| Authentication, email, scheduling, production deployment | Not implemented | Not production-ready |
+| Authentication, email, scheduling | Not implemented | Security/session foundation and SMTP are not production-ready |
+| Docker deployment | Implemented foundation | Compose and container definitions exist; live cloud infrastructure not provisioned |
 
 ### Next exact development task
 
-Implement validated agent-task contracts and task lifecycle APIs over the persisted task schema, including idempotency, deadlines, and focused transition/retry tests.
+Before the next session: complete authentication/RBAC, scheduling and publishing permission models, official social OAuth adapters, SMTP notification delivery, video rendering, and final deployment verification.
 
 ## Completion policy
 

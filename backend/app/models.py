@@ -146,3 +146,98 @@ class MemoryEntry(Base):
             name="ck_memory_confidence_range",
         ),
     )
+
+
+class AgentDefinition(Base):
+    __tablename__ = "agent_definitions"
+
+    name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text)
+    allowed_task_types: Mapped[list[str]] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class TaskExecution(Base):
+    __tablename__ = "task_executions"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    task_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("agent_tasks.id", ondelete="CASCADE"),
+        index=True,
+    )
+    agent_name: Mapped[str] = mapped_column(String(80), index=True)
+    status: Mapped[str] = mapped_column(String(24), index=True)
+    result_data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    error_data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ContentStrategy(Base):
+    __tablename__ = "content_strategies"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(300))
+    objective: Mapped[str] = mapped_column(Text)
+    languages: Mapped[list[str]] = mapped_column(JSON, default=list)
+    categories: Mapped[list[str]] = mapped_column(JSON, default=list)
+    restrictions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    publishing_frequency: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(24), default="draft")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("publishing_frequency >= 0", name="ck_strategy_frequency_nonnegative"),
+    )
+
+
+class Script(Base):
+    __tablename__ = "scripts"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    strategy_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("content_strategies.id", ondelete="SET NULL"),
+    )
+    topic: Mapped[str] = mapped_column(String(300))
+    language: Mapped[str] = mapped_column(String(16))
+    hook: Mapped[str] = mapped_column(Text)
+    narration: Mapped[str] = mapped_column(Text)
+    duration_seconds: Mapped[int] = mapped_column(Integer)
+    fact_check_status: Mapped[str] = mapped_column(String(24), default="pending")
+    copyright_status: Mapped[str] = mapped_column(String(24), default="pending")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("duration_seconds > 0", name="ck_script_duration_positive"),
+    )
+
+
+class Storyboard(Base):
+    __tablename__ = "storyboards"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    script_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("scripts.id", ondelete="CASCADE"),
+        unique=True,
+    )
+    scenes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    export_profile: Mapped[str] = mapped_column(String(40), default="reel-vertical")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
