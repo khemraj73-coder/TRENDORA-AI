@@ -38,7 +38,7 @@ npm run dev
 | Engine | Install | Needs | Env |
 |---|---|---|---|
 | Piper (Nepali) | `pip install -e "backend[piper]"` | `ne_NP-google-medium.onnx` (+`.json`) from <https://huggingface.co/rhasspy/piper-voices/tree/main/ne/ne_NP/google/medium> | `PIPER_BINARY=<venv>\Scripts\piper.exe`, `PIPER_VOICE_MODEL=<path>\ne_NP-google-medium.onnx` |
-| Kokoro (EN/HI premium) | Python 3.12 venv: `pip install -e "backend[kokoro]"` | espeak-ng installed; first run downloads model weights | auto-selected for EN/HI |
+| Kokoro (EN/HI premium) | Python 3.12 venv: `pip install -e "backend[kokoro]"` | espeak-ng installed; first run downloads model weights. On Windows install CPU torch first to avoid the multi-GB CUDA bundle: `pip install torch --index-url https://download.pytorch.org/whl/cpu` | auto-selected for EN/HI |
 | Chatterbox (cloning) | `pip install -e "backend[chatterbox]"` | GPU recommended (torch stack); reference wav clip for cloning | auto-selected when a reference clip is given |
 
 The legacy rhasspy Windows binary does **not** support newer Piper voice
