@@ -396,6 +396,11 @@ class RenderJob(Base):
         Uuid(as_uuid=True),
         ForeignKey("storyboards.id", ondelete="SET NULL"),
     )
+    voiceover_media_asset_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("media_assets.id", ondelete="SET NULL"),
+        index=True,
+    )
     output_media_asset_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("media_assets.id", ondelete="SET NULL"),

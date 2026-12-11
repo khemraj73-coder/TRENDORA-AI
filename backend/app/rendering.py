@@ -65,6 +65,7 @@ class RenderJobCreate(BaseModel):
     user_id: UUID
     media_asset_id: UUID
     storyboard_id: UUID | None = None
+    voiceover_media_asset_id: UUID | None = None
     profile: str = Field(default="reel-vertical", max_length=40)
     idempotency_key: str = Field(min_length=1, max_length=128)
 
@@ -140,6 +141,7 @@ def build_ffmpeg_command(
     max_output_bytes: int,
     threads: int,
     subtitle_path: Path | None = None,
+    voiceover_path: Path | None = None,
 ) -> list[str]:
     filter_chain = (
         f"scale={profile.width}:{profile.height}:force_original_aspect_ratio=decrease,"
@@ -148,6 +150,14 @@ def build_ffmpeg_command(
     )
     if subtitle_path is not None:
         filter_chain += f",subtitles='{_escape_subtitle_filter_path(subtitle_path)}'"
+
+    inputs: list[str] = ["-i", str(input_path)]
+    audio_map = "0:a:0?"
+    audio_pad: list[str] = []
+    if voiceover_path is not None:
+        inputs += ["-i", str(voiceover_path)]
+        audio_map = "1:a:0"
+        audio_pad = ["-af", "apad", "-shortest"]
     return [
         ffmpeg_binary,
         "-hide_banner",
@@ -155,14 +165,14 @@ def build_ffmpeg_command(
         "-loglevel",
         "error",
         "-y",
-        "-i",
-        str(input_path),
+        *inputs,
         "-t",
         str(max_duration_seconds),
         "-map",
         "0:v:0",
         "-map",
-        "0:a:0?",
+        audio_map,
+        *audio_pad,
         "-vf",
         filter_chain,
         "-c:v",
@@ -318,6 +328,7 @@ def render_video(
     ffprobe_binary: str,
     max_concurrency: int = 1,
     subtitle_path: Path | None = None,
+    voiceover_path: Path | None = None,
 ) -> dict[str, Any]:
     """Render one bounded vertical MP4 and verify the result.
 
@@ -344,6 +355,7 @@ def render_video(
             max_output_bytes=max_output_bytes,
             threads=threads,
             subtitle_path=subtitle_path,
+            voiceover_path=voiceover_path,
         )
         result = _run(command, timeout_seconds=timeout_seconds)
         if result.returncode != 0:

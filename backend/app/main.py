@@ -85,7 +85,13 @@ from app.rendering import (
 from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
-from app.voice import VoiceError, piper_available, synthesize_narration
+from app.voice import (
+    VoiceError,
+    piper_available,
+    synthesize_narration,
+    transcribe_media,
+    whisper_available,
+)
 from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
 
 settings = get_settings()
@@ -1165,6 +1171,12 @@ def create_render_job(
         script = db.get(Script, storyboard.script_id)
         if not script or script.user_id != user.id:
             raise HTTPException(status_code=404, detail={"error": "storyboard_not_found"})
+    if payload.voiceover_media_asset_id:
+        voiceover = db.get(MediaAsset, payload.voiceover_media_asset_id)
+        if not voiceover or voiceover.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "voiceover_asset_not_found"})
+        if voiceover.provenance != "voiceover":
+            raise HTTPException(status_code=422, detail={"error": "invalid_voiceover_asset"})
 
     active = db.query(RenderJob.id).filter(
         RenderJob.user_id == user.id,
@@ -1180,6 +1192,7 @@ def create_render_job(
         user_id=user.id,
         source_media_asset_id=source.id,
         storyboard_id=payload.storyboard_id,
+        voiceover_media_asset_id=payload.voiceover_media_asset_id,
         profile=payload.profile,
         idempotency_key=payload.idempotency_key,
         max_duration_seconds=settings.render_max_duration_seconds,
@@ -1294,6 +1307,17 @@ async def run_render_job(
             subtitle_path = settings.media_storage_path / f"renders/{job.id}.ass"
             build_ass_subtitles(storyboard.scenes, subtitle_path)
 
+    voiceover_path: Path | None = None
+    if job.voiceover_media_asset_id:
+        voiceover_asset = db.get(MediaAsset, job.voiceover_media_asset_id)
+        if not voiceover_asset or voiceover_asset.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "voiceover_asset_not_found"})
+        asset_root = settings.media_storage_path.resolve()
+        candidate = (asset_root / voiceover_asset.storage_key).resolve()
+        if not candidate.is_relative_to(asset_root) or not candidate.is_file():
+            raise HTTPException(status_code=409, detail={"error": "voiceover_asset_unavailable"})
+        voiceover_path = candidate
+
     try:
         metadata = await run_in_threadpool(
             render_video,
@@ -1308,6 +1332,7 @@ async def run_render_job(
             ffprobe_binary=settings.ffprobe_binary,
             max_concurrency=settings.render_max_concurrency,
             subtitle_path=subtitle_path,
+            voiceover_path=voiceover_path,
         )
     except RenderError as exc:
         output_path.unlink(missing_ok=True)
@@ -1962,6 +1987,58 @@ async def generate_script_voiceover(
     return serialize_media_asset(asset)
 
 
+@app.post("/api/v1/media-assets/{asset_id}/transcribe-subtitles", tags=["media"], status_code=201)
+async def transcribe_media_subtitles(
+    asset_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    asset = db.get(MediaAsset, asset_id)
+    if not asset or asset.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
+    if not whisper_available(settings.whisper_binary, settings.whisper_model):
+        raise HTTPException(status_code=503, detail={"error": "whisper_not_configured"})
+    asset_root = settings.media_storage_path.resolve()
+    media_path = (asset_root / asset.storage_key).resolve()
+    if not media_path.is_relative_to(asset_root) or not media_path.is_file():
+        raise HTTPException(status_code=409, detail={"error": "media_asset_unavailable"})
+
+    subtitle_id = uuid4()
+    storage_key = f"subtitles/{subtitle_id}.ass"
+    output_path = settings.media_storage_path / storage_key
+    try:
+        metadata = await run_in_threadpool(
+            transcribe_media,
+            media_path=media_path,
+            output_ass_path=output_path,
+            whisper_binary=settings.whisper_binary,
+            whisper_model=settings.whisper_model,
+            timeout_seconds=settings.whisper_timeout_seconds,
+        )
+    except VoiceError as exc:
+        output_path.unlink(missing_ok=True)
+        status = 503 if exc.code == "whisper_not_configured" else 502
+        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+
+    digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
+    subtitle_asset = MediaAsset(
+        id=subtitle_id,
+        user_id=user.id,
+        original_filename=f"{Path(asset.original_filename).stem}-subtitles.ass",
+        content_type="text/x-ass",
+        size_bytes=metadata["size_bytes"],
+        sha256=digest,
+        storage_key=storage_key,
+        provenance="transcript_subtitles",
+        rights_status=asset.rights_status,
+        rights_note=f"Transcribed from user media asset {asset.id} with the configured local Whisper model.",
+    )
+    db.add(subtitle_asset)
+    db.commit()
+    db.refresh(subtitle_asset)
+    return serialize_media_asset(subtitle_asset)
+
+
 def serialize_platform_account(account: PlatformAccount) -> dict:
     return {
         "id": str(account.id),
@@ -2014,6 +2091,9 @@ def serialize_render_job(job: RenderJob) -> dict:
         "user_id": str(job.user_id),
         "source_media_asset_id": str(job.source_media_asset_id),
         "storyboard_id": str(job.storyboard_id) if job.storyboard_id else None,
+        "voiceover_media_asset_id": str(job.voiceover_media_asset_id)
+        if job.voiceover_media_asset_id
+        else None,
         "output_media_asset_id": str(job.output_media_asset_id)
         if job.output_media_asset_id
         else None,
