@@ -85,6 +85,7 @@ from app.rendering import (
 from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
+from app.voice import VoiceError, piper_available, synthesize_narration
 from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
 
 settings = get_settings()
@@ -1911,6 +1912,54 @@ async def run_command(
         created.append({"id": str(task.id), "title": item.title, "task_type": item.task_type, "status": task.status})
     db.commit()
     return {"summary": plan.summary, "model": generated.get("model", settings.ollama_model), "tasks": created}
+
+
+@app.post("/api/v1/scripts/{script_id}/voiceover", tags=["content"], status_code=201)
+async def generate_script_voiceover(
+    script_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    script = db.get(Script, script_id)
+    if not script or script.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "script_not_found"})
+    if not piper_available(settings.piper_binary, settings.piper_voice_model):
+        raise HTTPException(status_code=503, detail={"error": "piper_not_configured"})
+
+    voiceover_id = uuid4()
+    storage_key = f"voiceovers/{voiceover_id}.wav"
+    output_path = settings.media_storage_path / storage_key
+    try:
+        metadata = await run_in_threadpool(
+            synthesize_narration,
+            text=script.narration,
+            output_path=output_path,
+            piper_binary=settings.piper_binary,
+            voice_model=settings.piper_voice_model,
+            timeout_seconds=settings.tts_timeout_seconds,
+        )
+    except VoiceError as exc:
+        output_path.unlink(missing_ok=True)
+        status = 503 if exc.code == "piper_not_configured" else 502
+        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+
+    digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
+    asset = MediaAsset(
+        id=voiceover_id,
+        user_id=user.id,
+        original_filename=f"{Path(script.topic).stem or 'script'}-voiceover.wav",
+        content_type="audio/wav",
+        size_bytes=metadata["size_bytes"],
+        sha256=digest,
+        storage_key=storage_key,
+        provenance="voiceover",
+        rights_status="user_confirmed",
+        rights_note="Generated from user-owned script narration with the configured local Piper voice.",
+    )
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return serialize_media_asset(asset)
 
 
 def serialize_platform_account(account: PlatformAccount) -> dict:

@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-**State:** The application foundation, authenticated API, persistent content/task domains, YouTube trend discovery, provider OAuth, user-controlled automation policy, uploaded-media library, bounded FFmpeg vertical rendering, and an explicitly invoked YouTube upload path are implemented. The app is not a complete autonomous social media business: voiceover/subtitles, Facebook publishing, reliable scheduled publishing, analytics, email, memory controls, and multiple production hardening areas remain.
+**State:** Foundation, authenticated API, content/task domains, YouTube trend discovery, Google/Meta OAuth, user-controlled automation policy, private media library, bounded FFmpeg rendering with storyboard subtitle burn-in and thumbnails, Piper voiceover generation (when configured), a shared publishing executor for YouTube and Facebook Reels, a scheduled publishing worker, an agent-task executor for trend research, measured analytics sync, memory controls, email notifications, a Command Center planner, and auth rate limiting are implemented. Remaining gaps are external: live provider credentials/app approvals, a Piper binary + voice model, Whisper captioning, Google Trends sourcing, and production deployment verification.
 
 ## Verified implementation
 
@@ -16,8 +16,11 @@
 - MP4 uploads are size-capped, isolated by user, checksummed/deduplicated, container-box checked, and require a user rights attestation before publishing.
 - Official YouTube resumable-upload adapter and explicit publish endpoint use encrypted/refreshable OAuth tokens, private-by-default settings, one media asset per channel, and no automatic retry after uncertain provider delivery.
 - Bounded FFmpeg render jobs (migration `0012`) convert a user-owned, rights-confirmed MP4 into a verified 1080×1920 H.264/AAC 30 FPS vertical MP4. Duration, output size, thread count, concurrency, and wall-clock timeout are snapshotted per job; the output is re-probed for codec, resolution, FPS, and duration before it becomes a derived media asset. No TTS, stock-media download, or subtitle burn-in is claimed.
-- Dockerfiles, Compose services, persistent SQLite/media volume, environment template, Nginx response headers, and a separate trend-refresh worker are present.
-- Current offline checks: backend tests, Ruff, frontend production build, Alembic migration/parity check, and offline Compose YAML parsing.
+- Dockerfiles, Compose services, persistent SQLite/media volume, environment template, Nginx response headers, and a separate worker (trend refresh + scheduled publishing + agent-task execution) are present.
+- Facebook Reels publishing uses the official resumable Graph API flow behind the same policy-checked executor as YouTube; the worker executes due queued jobs, defers on emergency stop/daily cap, and never auto-retries uncertain deliveries.
+- Storyboard-linked renders burn ASS subtitles generated from scene on-screen text; branded thumbnails are generated from a video frame with Pillow; script voiceovers are synthesized with a configured local Piper binary/model.
+- Analytics sync stores only provider-returned metrics; memory CRUD/export and SMTP email notifications (publish success/failure + owner test send) are implemented; auth endpoints are rate-limited per client per minute.
+- Current offline checks: backend tests (53 passed, including real FFmpeg render/thumbnail tests on a host with FFmpeg), Ruff, frontend production build, and Alembic migration/parity checks through `0013`.
 
 ## Feature completion matrix
 
@@ -30,10 +33,10 @@
 | Trend intelligence | Partially implemented | Real YouTube chart API adapter and history; Google Trends/Meta insights and scoring validation remain |
 | Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation; no fact verification, rights agent, or quality gate |
 | Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation, and derived render assets; no independent license verification or object storage |
-| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC, storyboard-linked ASS subtitle burn-in, and branded thumbnails (`POST /media-assets/{id}/thumbnail`); no voice/TTS, Whisper captions, or image/stock selection |
+| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC, storyboard-linked ASS subtitle burn-in, branded thumbnails, and Piper narration WAV generation from scripts; no Whisper captions, automatic narration mixing into renders, or image/stock selection |
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
 | Facebook OAuth and publishing | Implemented, externally gated | Resumable `video_reels` adapter (initialize → chunked transfer → finish) behind the shared policy-checked executor; mocked-transport tests pass; live publishing requires an approved Meta app and authorized Page |
-| Scheduling/autonomy | Partially implemented | Worker polls due queued jobs (`PUBLISHING_POLL_SECONDS`), re-checks policy/account/rights, defers on emergency stop/daily cap, and marks definite failures failed; uncertain deliveries require manual review |
+| Scheduling/autonomy | Partially implemented | Worker polls due queued jobs (`PUBLISHING_POLL_SECONDS`), re-checks policy/account/rights, defers on emergency stop/daily cap, and marks definite failures failed; uncertain deliveries require manual review. The agent executor currently runs only `trend_research` tasks |
 | Analytics and learning | Partially implemented | Manual per-job sync stores measured YouTube/Facebook metrics (migration `0013`); absent metrics stay absent; no automated learning yet |
 | Email and notifications | Partially implemented | Configurable SMTP with branded templates, publish-result notifications, and an owner test-send endpoint; delivery only claimed after SMTP acceptance |
 | Memory controls | Implemented | Owner-scoped list/create/update/delete/export API and AI Memory dashboard page |
@@ -49,7 +52,7 @@
 
 ## Next exact development task
 
-Implement the official Facebook Reels publishing adapter (`video_reels` initialize/upload/finish) behind the existing user-triggered, policy-checked publishing job lifecycle, with encrypted Page credentials, idempotency, ambiguous-delivery handling, and mocked-transport tests; do not claim live availability without an approved Meta app and authorized Page.
+External-gate verification and production hardening: configure Google/Meta app credentials and verify one live OAuth + publish + analytics cycle per platform; install a Piper binary/voice model (and optionally Whisper) on the deployment host; then exercise Docker Compose runtime, PostgreSQL migration, backups, and HTTPS termination in the target environment.
 
 ## Completion policy
 

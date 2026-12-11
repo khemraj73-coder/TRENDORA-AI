@@ -2,12 +2,13 @@
 
 ## Latest verified milestone
 
-- Backend: `.venv/bin/pytest` — **35 passed, 1 skipped** (the optional real-FFmpeg render test is skipped when FFmpeg/ffprobe are absent).
+- Backend: `.venv/bin/pytest` — **53 passed** (real FFmpeg render/thumbnail tests included and passing on this host with FFmpeg 9.1 installed; they skip when FFmpeg is absent).
 - Backend lint: `.venv/bin/ruff check backend` — **passed**.
 - Frontend: `cd frontend && npm run build` — **passed** (TypeScript and Vite production build).
-- Database: SQLite Alembic `upgrade head` through revision `0012_render_jobs` — **passed**.
+- Database: SQLite Alembic `upgrade head` through revision `0013_analytics_snapshots` — **passed**; downgrade/upgrade of `0012` verified reversible.
 - Schema parity: Alembic `check` against current SQLAlchemy metadata — **passed**.
-- Rendering: command bounds, probe validation, rights gating, idempotency, owner scoping, success/failure lifecycle, and derived-asset persistence tested with a mocked renderer. Real FFmpeg end-to-end coverage exists but requires a host with FFmpeg installed.
+- Rendering: command bounds, probe validation, rights gating, idempotency, owner scoping, success/failure lifecycle, storyboard ASS subtitles, and derived-asset persistence tested with a mocked renderer plus a real FFmpeg end-to-end render.
+- Publishing/autonomy: shared executor lifecycle for YouTube and Facebook (mocked transports), scheduled-worker due/future/emergency-stop behavior, trend-research task execution, analytics sync, memory CRUD/export, email-not-configured honesty, Piper voiceover (mocked binary), Command Center plan validation, and auth rate-limit code paths are covered. No live provider call has been made.
 - Compose: YAML parsed and service/shared media configuration assertions passed offline.
 - YouTube publishing: resumable upload and publish lifecycle tested using mocked HTTP transport/provider function; **no live upload was made**.
 - Media: MP4 top-level box validation, upload size/type handling, checksum deduplication, and rights-attestation flow tested.

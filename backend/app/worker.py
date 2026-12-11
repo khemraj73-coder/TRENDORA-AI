@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import get_settings
 from app.database import SessionLocal
 from app.facebook_publisher import publish_reel
-from app.models import PublishingJob, User
+from app.models import AgentTask, PublishingJob, TaskExecution, User
 from app.publishing_service import PublishExecutionError, run_publishing_job
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
 from app.youtube_publisher import refresh_access_token, upload_video
@@ -137,6 +137,97 @@ def process_due_publishing_jobs() -> dict[str, int]:
     return counts
 
 
+def process_agent_tasks() -> dict[str, int]:
+    """Execute queued tasks the worker knows how to run.
+
+    Currently only ``trend_research`` is executable (YouTube chart discovery
+    through the configured API key). Other task types stay queued for the
+    explicit transition workflow instead of being silently dropped.
+    """
+
+    settings = get_settings()
+    counts = {"processed": 0, "succeeded": 0, "failed": 0, "skipped": 0}
+    try:
+        with SessionLocal() as db:
+            tasks = (
+                db.query(AgentTask)
+                .filter(AgentTask.status == "queued")
+                .order_by(AgentTask.created_at.asc())
+                .limit(settings.publishing_batch_size)
+                .all()
+            )
+            task_ids = [task.id for task in tasks]
+
+        for task_id in task_ids:
+            counts["processed"] += 1
+            with SessionLocal() as db:
+                task = db.get(AgentTask, task_id)
+                if not task or task.status != "queued":
+                    counts["skipped"] += 1
+                    continue
+                if task.task_type != "trend_research":
+                    counts["skipped"] += 1
+                    continue
+                execution = TaskExecution(
+                    task_id=task.id,
+                    agent_name="trend_hunter",
+                    status="running",
+                )
+                db.add(execution)
+                task.status = "running"
+                task.attempts += 1
+                db.commit()
+
+                if not settings.youtube_data_api_key:
+                    execution.status = "failed"
+                    execution.error_data = {"error": "youtube_api_key_not_configured"}
+                    execution.completed_at = datetime.now(UTC)
+                    task.status = "failed"
+                    db.commit()
+                    counts["failed"] += 1
+                    continue
+
+                region = str((task.input_data or {}).get("region") or "US")
+                try:
+                    videos = asyncio.run(
+                        YouTubeTrendProvider(settings.youtube_data_api_key).discover(region)
+                    )
+                    result = persist_youtube_observations(db, videos, region)
+                except (httpx.HTTPError, ValueError, SQLAlchemyError):
+                    db.rollback()
+                    task = db.get(AgentTask, task_id)
+                    execution = db.get(TaskExecution, execution.id) if task else None
+                    if task:
+                        task.status = "failed"
+                    if execution:
+                        execution.status = "failed"
+                        execution.error_data = {"error": "trend_research_failed"}
+                        execution.completed_at = datetime.now(UTC)
+                    db.commit()
+                    counts["failed"] += 1
+                    logger.exception("Trend research task failed", extra={"task_id": str(task_id)})
+                    continue
+
+                task = db.get(AgentTask, task_id)
+                execution = db.get(TaskExecution, execution.id)
+                if task:
+                    task.status = "succeeded"
+                if execution:
+                    execution.status = "succeeded"
+                    execution.result_data = {
+                        "source": result["source"],
+                        "items_returned": result["items_returned"],
+                        "new_records": result["new_records"],
+                        "region": region,
+                    }
+                    execution.completed_at = datetime.now(UTC)
+                db.commit()
+                counts["succeeded"] += 1
+    except SQLAlchemyError:
+        logger.exception("Agent task poll failed; tasks remain queued")
+    return counts
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = get_settings()
@@ -155,6 +246,15 @@ def main() -> None:
         "interval",
         seconds=settings.publishing_poll_seconds,
         id="scheduled-publishing",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(UTC),
+    )
+    scheduler.add_job(
+        process_agent_tasks,
+        "interval",
+        seconds=60,
+        id="agent-task-executor",
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(UTC),

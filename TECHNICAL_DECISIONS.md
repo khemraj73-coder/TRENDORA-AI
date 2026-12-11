@@ -21,6 +21,11 @@
 | Snapshot render limits on each job | A configuration change cannot widen an already-created job; duration, byte, thread, and timeout limits are auditable. |
 | Require a probe-validated output before publishing it | Codec, resolution, frame rate, and duration drift are rejected instead of trusting FFmpeg’s exit code alone. |
 | Create rendered output as a new derived `MediaAsset` | Preserves provenance (`rendered`), reuses the same checksum deduplication and publishing gates, and never overwrites the source. |
+| One shared publishing executor for HTTP and scheduled execution | Policy, scope, rights, and idempotency checks cannot drift between manual and autonomous paths; the worker only adds deferral/failure handling around it. |
+| Worker marks definite publishing failures failed | Prevents a tight retry loop on invalid jobs; emergency stop and daily-cap conditions defer instead, and uncertain deliveries always need manual review. |
+| Generate ASS subtitles from the storyboard | Script timing is already structured data; this avoids a Whisper dependency for caption burn-in while keeping Whisper optional for transcribed captions. |
+| Piper is an external binary + voice model, reported honestly | Voice quality/language coverage depends on installed models; the API returns `piper_not_configured` rather than fabricating audio. |
+| Analytics stores only provider-returned metrics | Absent metrics (e.g. watch time without the Analytics scope) stay absent instead of being shown as zero or invented. |
 
 ## Revisit when
 

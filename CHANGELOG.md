@@ -14,4 +14,8 @@
 - Add local mock-transport tests for YouTube upload and API publish lifecycle; no live provider call was made.
 - Add render unit/lifecycle tests plus an optional real-FFmpeg end-to-end test that skips when FFmpeg is absent.
 - Add basic Nginx response headers, persistent Compose media path, and configurable media limits.
-- Retain explicit implementation gaps for voice/TTS, subtitles, stock/AI visuals, thumbnails, Facebook publishing, autonomous scheduled publishing, analytics, email, memory controls, production deployment, and live provider authorization.
+- Add the official Facebook Reels resumable-upload adapter and route both platforms through one shared, policy-checked publishing executor.
+- Add a scheduled publishing worker: due queued jobs execute within saved permissions, defer on emergency stop/daily cap, and never auto-retry uncertain deliveries. Add a trend-research agent-task executor.
+- Add measured analytics sync (YouTube statistics / Facebook video insights), owner-scoped memory CRUD/export, and branded SMTP email notifications with honest not-configured reporting.
+- Add storyboard ASS subtitle burn-in, branded thumbnail generation, Piper script voiceovers, a Command Center natural-language planner, and per-client auth rate limiting.
+- Retain explicit implementation gaps for Whisper transcription, narration mixing into renders, stock/AI visuals, Google Trends sourcing, production deployment, and live provider authorization.

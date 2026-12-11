@@ -13,9 +13,11 @@ FastAPI API ───── SQLAlchemy + Alembic ───── SQLite / Postgr
     ├── bounded FFmpeg render jobs (probe-verified 9:16 MP4)
     └── private media uploads ───── persistent local media volume
 
-APScheduler worker ───── periodic YouTube chart refresh
+APScheduler worker ───── trend refresh · scheduled publishing · agent tasks
 Nginx ───── frontend static hosting and API proxy
 ```
+
+Publishing execution lives in one shared service (`publishing_service.run_publishing_job`) used by both the HTTP endpoint and the scheduled worker. It re-checks account scope, user policy, daily cap, topic restrictions, and media rights for every run, atomically claims the job (`queued → publishing`), and marks uncertain provider deliveries failed for manual review instead of retrying them. The worker executor currently runs queued `trend_research` tasks (YouTube chart discovery); other task types remain queued for explicit transitions.
 
 The browser is untrusted. Provider credentials and OAuth tokens remain server-side. Authenticated API routes derive user scope from a bearer token. Content trends preserve measured inputs separately from heuristics. The media library isolates files by database owner and stores generated storage keys, not client paths.
 
@@ -25,8 +27,8 @@ The browser is untrusted. Provider credentials and OAuth tokens remain server-si
 - YouTube uploads use the official resumable upload endpoint. The adapter streams the uploaded file and validates Google’s returned upload host.
 - Publishing requires an authorized account, a user-configured policy, emergency stop disabled, a user-owned media asset, and a user rights attestation.
 - A database uniqueness constraint prevents the same media asset from being submitted to one account twice. Ambiguous upload failures are marked and not automatically retried.
-- Rendering is a local subprocess boundary: fixed FFmpeg argv (never a shell), rights-confirmed owner-only source, duration/size/thread/concurrency/timeout limits captured on the job, and an ffprobe gate before the output is stored as a derived asset.
-- The scheduled worker currently refreshes sourced YouTube chart trends only; it does not process publishing jobs or queued render jobs.
+- Rendering is a local subprocess boundary: fixed FFmpeg argv (never a shell), rights-confirmed owner-only source, duration/size/thread/concurrency/timeout limits captured on the job, and an ffprobe gate before the output is stored as a derived asset. Storyboard-linked jobs burn ASS subtitles generated from scene on-screen text; thumbnails and Piper narration are separate derived assets.
+- The scheduled worker refreshes YouTube trends, executes due publishing jobs, and runs queued `trend_research` agent tasks. Render jobs still execute synchronously through their endpoint with a per-process concurrency slot.
 
 ## Persistence
 

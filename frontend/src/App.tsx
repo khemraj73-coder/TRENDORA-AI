@@ -91,6 +91,7 @@ type RenderJob = {
 
 type GeneratedContent = {
   script: {
+    id: string;
     topic: string;
     language: string;
     hook: string;
@@ -622,6 +623,22 @@ function App() {
     setEmailMessage(`Test email accepted by SMTP server for ${data.recipient ?? user?.email ?? "your account"}.`);
   }
 
+  async function generateVoiceover(scriptId: string) {
+    setPageError("");
+    setPolicyMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/scripts/${scriptId}/voiceover`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = await response.json() as { original_filename?: string; detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Voiceover generation failed. Configure Piper and a voice model on the server.");
+      return;
+    }
+    setPolicyMessage(`Voiceover ready: ${data.original_filename ?? "audio file"} (see Video library).`);
+  }
+
   async function runCommand(event: import("react").FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPageError("");
@@ -1069,6 +1086,7 @@ function App() {
                   <p>{generatedContent.script.narration}</p>
                   <p className="script-verification">Fact check: {generatedContent.script.fact_check_status} · Rights review: {generatedContent.script.copyright_status}</p>
                   <div className="data-list">{generatedContent.storyboard.scenes.map((scene, index) => <div className="data-row" key={`${scene.start_seconds}-${index}`}><span>{scene.start_seconds}s–{scene.end_seconds}s · {scene.visual_description}<small>{scene.on_screen_text}</small></span></div>)}</div>
+                  <button type="button" className="auth-submit" onClick={() => void generateVoiceover(generatedContent.script.id)}>Generate voiceover (Piper) <span>🎙</span></button>
                 </article>}
               </div>
             </section>
