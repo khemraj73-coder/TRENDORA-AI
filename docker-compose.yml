@@ -1,0 +1,75 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/trendora.sqlite3}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      JWT_SECRET: ${JWT_SECRET:-development-only-change-before-production}
+      JWT_EXPIRY_MINUTES: ${JWT_EXPIRY_MINUTES:-60}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/oauth/google/callback}
+      META_CLIENT_ID: ${META_CLIENT_ID:-}
+      META_CLIENT_SECRET: ${META_CLIENT_SECRET:-}
+      META_REDIRECT_URI: ${META_REDIRECT_URI:-http://localhost:8000/api/v1/oauth/meta/callback}
+      META_API_VERSION: ${META_API_VERSION:-v22.0}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-khemraj73@gmail.com}
+      MEDIA_STORAGE_PATH: /app/data
+      MAX_VIDEO_UPLOAD_BYTES: ${MAX_VIDEO_UPLOAD_BYTES:-250000000}
+      RENDER_MAX_DURATION_SECONDS: ${RENDER_MAX_DURATION_SECONDS:-60}
+      RENDER_TIMEOUT_SECONDS: ${RENDER_TIMEOUT_SECONDS:-300}
+      RENDER_MAX_OUTPUT_BYTES: ${RENDER_MAX_OUTPUT_BYTES:-500000000}
+      RENDER_MAX_CONCURRENCY: ${RENDER_MAX_CONCURRENCY:-1}
+      RENDER_THREADS: ${RENDER_THREADS:-2}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-30}
+    volumes:
+      - trendora_data:/app/data
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    command: ["python", "-m", "app.worker"]
+    environment:
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT:-development}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/trendora.sqlite3}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
+      TREND_REFRESH_INTERVAL_MINUTES: ${TREND_REFRESH_INTERVAL_MINUTES:-360}
+    volumes:
+      - trendora_data:/app/data
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  trendora_data:
