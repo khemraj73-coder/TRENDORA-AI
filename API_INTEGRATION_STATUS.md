@@ -17,7 +17,9 @@
 | Whisper subtitles | whisper.cpp SRT transcription converted to ASS (`POST /media-assets/{id}/transcribe-subtitles`) when `WHISPER_BINARY` + `WHISPER_MODEL` are configured | Storyboard ASS burn-in covers script-based captions without Whisper; returns `whisper_not_configured` otherwise |
 | XTTS-v2 | Not supported | Weights use the Coqui Public Model License (non-commercial); unsuitable for this commercial SaaS |
 | Analytics | YouTube `videos` statistics and Facebook `video_insights` adapters behind `POST /api/v1/analytics/sync/{job_id}` | Mocked-transport tests; requires authorized account credentials and live provider verification; watch-time/retention need additional scopes not yet requested |
-| Google Trends | Not implemented | Evaluate source availability, licensing, and API restrictions before adding |
+| Google Trends | Optional `pytrends` extra behind `POST /api/v1/trends/discover/google` | Unofficial scraping (rate-limited, may break); labelled `google_trends` with geo/timeframe parameters; not an official Google API |
+| Pexels stock media | Search + size-capped download behind `PEXELS_API_KEY` | Requires a free Pexels developer key; downloads restricted to Pexels hosts; assets record Pexels License provenance |
+| Password reset / audit | Hashed single-use expiring tokens, generic responses, audit log (migration `0015`) | Reset mail only when SMTP configured; audit retention policy is deployment-configured |
 | Local storage | Private user-scoped media volume | Works in local/Compose design; not object storage; backup/retention policy required |
 
 Never report a provider account as connected unless OAuth completed and returned a real authorized account. Mocked adapter tests verify request behavior only; they are not evidence of live API access.

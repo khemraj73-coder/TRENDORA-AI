@@ -18,6 +18,7 @@ from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.auth import record_audit
 from app.config import get_settings
 from app.email_service import notify_publish_result
 from app.facebook_publisher import FacebookPublishError, publish_reel
@@ -253,6 +254,7 @@ async def run_publishing_job(
                 "code": exc.code,
                 "delivery_uncertain": exc.code in DELIVERY_UNCERTAIN_CODES,
             }
+            record_audit(db, user.id, "publishing_failed", {"platform": job.platform, "code": exc.code})
             db.commit()
         await _notify_owner(
             user=user,
@@ -273,6 +275,12 @@ async def run_publishing_job(
     completed_job.status = "succeeded"
     completed_job.external_post_id = external_id
     completed_job.published_at = datetime.now(UTC)
+    record_audit(
+        db,
+        user.id,
+        "publishing_succeeded",
+        {"platform": completed_job.platform, "external_post_id": external_id},
+    )
     db.commit()
     db.refresh(completed_job)
     await _notify_owner(

@@ -122,6 +122,30 @@ type AnalyticsSnapshot = {
   observed_at: string;
 };
 
+type AnalyticsInsights = {
+  posts_with_metrics: number;
+  total_views: number;
+  average_engagement_rate: number | null;
+  platforms: Record<string, { posts: number; total_views: number; views_reported: number }>;
+  top_posts: Array<{ platform: string; external_post_id: string; metrics: Record<string, number>; engagement_rate: number | null }>;
+};
+
+type AudienceInsights = {
+  script_count: number;
+  languages: Array<{ language: string; script_count: number; measured_views: number }>;
+  snapshot_observation_hours_utc: Array<{ hour_utc: number; snapshots: number }>;
+  notes: string;
+};
+
+type StockResult = {
+  id: string;
+  page_url: string;
+  download_url: string;
+  width: number;
+  height: number;
+  duration_seconds: number | null;
+};
+
 type MemoryEntry = {
   id: string;
   category: string;
@@ -151,6 +175,9 @@ const navigation = [
   { label: "Email center", icon: "✉", group: "Manage" },
   { label: "Connections", icon: "⤳", group: "Manage" },
   { label: "Settings", icon: "⚙", group: "Manage" },
+  { label: "Audience intelligence", icon: "◎", group: "Workspace" },
+  { label: "Security Center", icon: "⛨", group: "Manage" },
+  { label: "About TRENDORA AI", icon: "✦", group: "Manage" },
 ];
 
 const comingSoon: Record<string, string> = {
@@ -221,6 +248,12 @@ function App() {
   const [voiceName, setVoiceName] = useState("");
   const [referenceAssetId, setReferenceAssetId] = useState("");
   const [renderVoiceoverId, setRenderVoiceoverId] = useState("");
+  const [analyticsInsights, setAnalyticsInsights] = useState<AnalyticsInsights | null>(null);
+  const [audienceInsights, setAudienceInsights] = useState<AudienceInsights | null>(null);
+  const [googleKeywords, setGoogleKeywords] = useState("");
+  const [stockQuery, setStockQuery] = useState("");
+  const [stockResults, setStockResults] = useState<StockResult[]>([]);
+  const [stockBusyId, setStockBusyId] = useState("");
   const [trendMessage, setTrendMessage] = useState("");
   const [pageError, setPageError] = useState("");
   const [dashboardCounts, setDashboardCounts] = useState<DashboardCounts | null>(null);
@@ -301,10 +334,22 @@ function App() {
         .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
     }
     if (active === "Analytics") {
-      fetch(`${apiBase}/api/v1/analytics`, { headers })
+      Promise.all([
+        fetch(`${apiBase}/api/v1/analytics`, { headers }),
+        fetch(`${apiBase}/api/v1/analytics/insights`, { headers }),
+      ])
+        .then(async ([snapshotsResponse, insightsResponse]) => {
+          if (!snapshotsResponse.ok || !insightsResponse.ok) throw new Error("Could not load analytics.");
+          setAnalyticsSnapshots(await snapshotsResponse.json() as AnalyticsSnapshot[]);
+          setAnalyticsInsights(await insightsResponse.json() as AnalyticsInsights);
+        })
+        .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
+    }
+    if (active === "Audience intelligence") {
+      fetch(`${apiBase}/api/v1/audience/insights`, { headers })
         .then(async (response) => {
-          if (!response.ok) throw new Error("Could not load analytics snapshots.");
-          setAnalyticsSnapshots(await response.json() as AnalyticsSnapshot[]);
+          if (!response.ok) throw new Error("Could not load audience insights.");
+          setAudienceInsights(await response.json() as AudienceInsights);
         })
         .catch((error: unknown) => setPageError(error instanceof Error ? error.message : "Request failed."));
     }
@@ -682,6 +727,84 @@ function App() {
     setPolicyMessage(`Voiceover ready: ${data.original_filename ?? "audio file"} (see Video library).`);
   }
 
+  async function discoverGoogleTrendsList() {
+    setPageError("");
+    setTrendMessage("");
+    const keywords = googleKeywords.split(",").map((value) => value.trim()).filter(Boolean).slice(0, 5);
+    if (keywords.length === 0) {
+      setPageError("Enter at least one keyword (comma-separated, up to 5).");
+      return;
+    }
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/trends/discover/google`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ keywords, geo: "NP", timeframe: "now 1-d" }),
+    });
+    const data = await response.json() as { items_returned?: number; new_records?: number; detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Google Trends discovery failed. Install the optional google extra on the server.");
+      return;
+    }
+    setTrendMessage(`Google Trends: ${data.items_returned ?? 0} keyword(s) measured, ${data.new_records ?? 0} new record(s).`);
+    setRefresh((value) => value + 1);
+  }
+
+  async function searchStockVideos(event: import("react").FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/stock/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ query: stockQuery, per_page: 5 }),
+    });
+    const data = await response.json() as StockResult[] & { detail?: { error?: string } };
+    if (!response.ok) {
+      setPageError((data as { detail?: { error?: string } }).detail?.error?.replace(/_/g, " ") || "Stock search failed. Configure PEXELS_API_KEY on the server.");
+      setStockResults([]);
+      return;
+    }
+    setStockResults(data as StockResult[]);
+  }
+
+  async function downloadStockVideo(result: StockResult) {
+    setPageError("");
+    setStockBusyId(result.id);
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    try {
+      const response = await fetch(`${apiBase}/api/v1/stock/download`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ url: result.download_url, title: stockQuery }),
+      });
+      const data = await response.json() as MediaAsset & { detail?: { error?: string } };
+      if (!response.ok) throw new Error(data.detail?.error?.replace(/_/g, " ") || "Stock download failed.");
+      setMediaAssets((assets) => [data, ...assets.filter((item) => item.id !== data.id)]);
+      setPublishMessage(`Stock video saved to your library: ${data.original_filename} (Pexels License).`);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Stock download failed.");
+    } finally {
+      setStockBusyId("");
+    }
+  }
+
+  async function sendWeeklyReport() {
+    setPageError("");
+    setEmailMessage("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/email/weekly-report`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = await response.json() as { recipient?: string; posts_with_metrics?: number; detail?: { error?: string } };
+    if (!response.ok) {
+      setEmailMessage(data.detail?.error?.replace(/_/g, " ") || "Weekly report failed.");
+      return;
+    }
+    setEmailMessage(`Weekly report sent to ${data.recipient ?? user?.email ?? "your account"} (${data.posts_with_metrics ?? 0} measured posts).`);
+  }
+
   async function runCommand(event: import("react").FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPageError("");
@@ -1052,6 +1175,8 @@ function App() {
                   <div className="data-list">{trends.map((trend) => <div className="data-row" key={trend.id}><span>{trend.topic}<small>{trend.source} · observed {new Date(trend.observed_at).toLocaleString()}</small></span><strong>{trend.opportunity_score_estimate === null ? "Estimate unavailable" : `Estimated ${trend.opportunity_score_estimate.toFixed(0)}`}</strong></div>)}</div>
                 )}
                 <button type="button" className="auth-submit" onClick={() => void discoverYouTubeTrends()}>Discover via YouTube Data API <span>→</span></button>
+                <label>Google Trends keywords (comma-separated, Nepal, last 24h)<input value={googleKeywords} onChange={(event) => setGoogleKeywords(event.target.value)} placeholder="e.g. AI technology, cricket" /></label>
+                <button type="button" className="text-button" onClick={() => void discoverGoogleTrendsList()}>Measure Google Trends interest <span>→</span></button>
                 <button type="button" className="text-button" onClick={() => setRefresh((value) => value + 1)}>Refresh records <span>↻</span></button>
               </div>
             </section>
@@ -1091,6 +1216,13 @@ function App() {
                   <label>Select MP4 (maximum 250 MB)<input type="file" accept="video/mp4,.mp4" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} required /></label>
                   <button type="submit" className="auth-submit" disabled={!videoFile || uploadBusy}>{uploadBusy ? "Uploading…" : "Upload video"} <span>↑</span></button>
                 </form>
+                <h3>Licensed stock visuals (Pexels)</h3>
+                <p>Search free-to-use vertical stock footage and save it to your library as a render source. Requires a Pexels API key configured on the server.</p>
+                <form className="policy-form" onSubmit={(event) => void searchStockVideos(event)}>
+                  <label>Stock search<input required minLength={2} value={stockQuery} onChange={(event) => setStockQuery(event.target.value)} placeholder="e.g. ocean waves aerial" /></label>
+                  <button type="submit" className="auth-submit">Search stock <span>→</span></button>
+                </form>
+                {stockResults.length > 0 && <div className="data-list">{stockResults.map((result) => <div className="data-row" key={result.id}><span>{stockQuery}<small>{result.width}×{result.height}{result.duration_seconds ? ` · ${result.duration_seconds}s` : ""} · Pexels License</small></span><button type="button" className="publish-button" disabled={stockBusyId === result.id} onClick={() => void downloadStockVideo(result)}>{stockBusyId === result.id ? "Saving…" : "Save to library"}</button></div>)}</div>}
                 <h3>Your uploaded videos</h3>
                 <label>YouTube channel<select value={selectedYoutubeAccount} onChange={(event) => setSelectedYoutubeAccount(event.target.value)}><option value="">Select an authorized channel</option>{accounts.filter((account) => account.platform === "youtube" && account.status === "authorized").map((account) => <option value={account.id} key={account.id}>{account.display_name}</option>)}</select></label>
                 <label>YouTube title<input maxLength={100} value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></label>
@@ -1164,7 +1296,8 @@ function App() {
               <h1>Analytics</h1>
               <div className="panel settings-panel">
                 <h2>Provider-measured snapshots</h2>
-                <p>Only values returned by the official platform APIs are shown. Metrics a provider does not return stay absent — they are never displayed as zero. Sync fresh metrics from a succeeded job in the Publishing calendar.</p>
+                <p>Only values returned by the official platform APIs are shown. Metrics a provider does not return stay absent — they are never displayed as zero. Sync fresh metrics from a succeeded job in the Publishing calendar, or let the daily worker sync automatically.</p>
+                {analyticsInsights && <p className="success-message" role="status">Total measured views: {analyticsInsights.total_views.toLocaleString()} · Average engagement rate: {analyticsInsights.average_engagement_rate === null ? "not enough measured data" : `${(analyticsInsights.average_engagement_rate * 100).toFixed(1)}%`} · {analyticsInsights.posts_with_metrics} measured post(s)</p>}
                 {pageError && <p className="form-error" role="alert">{pageError}</p>}
                 {publishMessage && <p className="success-message" role="status">{publishMessage}</p>}
                 {analyticsSnapshots.length === 0 ? <p>No analytics snapshots yet. Publish a video, then sync its metrics.</p> : <div className="data-list">{analyticsSnapshots.map((snapshot) => <div className="data-row" key={snapshot.id}><span>{snapshot.platform} · {snapshot.external_post_id}<small>{snapshot.source} · {new Date(snapshot.observed_at).toLocaleString()}</small></span><strong>{Object.entries(snapshot.metrics).map(([name, value]) => `${name.replace("_", " ")}: ${value}`).join(" · ")}</strong></div>)}</div>}
@@ -1196,6 +1329,51 @@ function App() {
                 <p>When SMTP is configured on the server, TRENDORA AI sends branded publish success/failure notifications to your account email ({user?.email ?? "—"}). Official contact: khemraj73@gmail.com. A message is only reported as sent after the SMTP server accepts it.</p>
                 {emailMessage && <p className="success-message" role="status">{emailMessage}</p>}
                 <button type="button" className="auth-submit" onClick={() => void sendTestEmail()}>Send test email <span>→</span></button>
+                <button type="button" className="text-button" onClick={() => void sendWeeklyReport()}>Send weekly performance report <span>→</span></button>
+              </div>
+            </section>
+          ) : active === "Audience intelligence" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> YOUR AUDIENCE SIGNALS</p>
+              <h1>Audience intelligence</h1>
+              <div className="panel settings-panel">
+                <h2>Language and timing patterns</h2>
+                <p>Derived only from this account's scripts and provider-measured snapshots. No external audience data is inferred.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {!audienceInsights ? <p>Loading audience insights…</p> : <div>
+                  <p className="success-message" role="status">{audienceInsights.script_count} script(s) analysed</p>
+                  {audienceInsights.languages.length === 0 ? <p>No scripts yet — generate one in the Content studio.</p> : <div className="data-list">{audienceInsights.languages.map((entry) => <div className="data-row" key={entry.language}><span>{entry.language}<small>{entry.script_count} script(s)</small></span><strong>{entry.measured_views.toLocaleString()} measured views</strong></div>)}</div>}
+                  {audienceInsights.snapshot_observation_hours_utc.length > 0 && <div className="data-list">{audienceInsights.snapshot_observation_hours_utc.map((entry) => <div className="data-row" key={entry.hour_utc}><span>Hour {entry.hour_utc}:00 UTC<small>snapshot observations</small></span><strong>{entry.snapshots}</strong></div>)}</div>}
+                  <p>{audienceInsights.notes}</p>
+                </div>}
+              </div>
+            </section>
+          ) : active === "Security Center" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> PROTECTION</p>
+              <h1>Security Center</h1>
+              <div className="panel settings-panel">
+                <h2>Account and controls</h2>
+                <p>Signed in as {user?.email ?? "—"} with role <strong>{user?.role ?? "owner"}</strong> (owner-only actions: automation policy, emergency stop, account disconnect). OAuth tokens are encrypted server-side and never sent to the browser. Sensitive actions are recorded in the audit log.</p>
+                {pageError && <p className="form-error" role="alert">{pageError}</p>}
+                {emailMessage && <p className="success-message" role="status">{emailMessage}</p>}
+                <div className="policy-actions">
+                  <button type="button" className="auth-submit" onClick={() => setActive("Settings")}>Open Automation &amp; Safety <span>→</span></button>
+                  <button type="button" className="danger-action" onClick={() => void emergencyStop()}>Emergency stop now</button>
+                </div>
+                <p>Password resets are available via <code>POST /api/v1/auth/password-reset/request</code> (generic response, token emailed when SMTP is configured).</p>
+              </div>
+            </section>
+          ) : active === "About TRENDORA AI" ? (
+            <section className="section-placeholder">
+              <p className="eyebrow"><span className="eyebrow-line" /> TRENDORA AI</p>
+              <h1>About TRENDORA AI</h1>
+              <div className="panel settings-panel">
+                <h2>Your Vision. Our Intelligence.</h2>
+                <p>TRENDORA AI is an autonomous AI social media operations platform: it discovers trends, writes original scripts, generates voiceovers, renders vertical videos, and publishes to Facebook Reels and YouTube Shorts within permissions you control — then measures performance and improves.</p>
+                <p>Discover. Analyze. Create. Publish. Learn. Grow.</p>
+                <p>Founder: Khemraj Bhattarai<br/>Contact: {health?.contact_email ?? "khemraj73@gmail.com"}<br/>Platforms: Facebook · YouTube<br/>Languages: Nepali · Hindi · English</p>
+                <button type="button" className="text-button" onClick={() => setActive("AI Command Center")}>Open the Command Center <span>→</span></button>
               </div>
             </section>
           ) : (

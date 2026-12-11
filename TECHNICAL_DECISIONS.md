@@ -26,6 +26,11 @@
 | Generate ASS subtitles from the storyboard | Script timing is already structured data; this avoids a Whisper dependency for caption burn-in while keeping Whisper optional for transcribed captions. |
 | Piper is an external binary + voice model, reported honestly | Voice quality/language coverage depends on installed models; the API returns `piper_not_configured` rather than fabricating audio. |
 | Analytics stores only provider-returned metrics | Absent metrics (e.g. watch time without the Analytics scope) stay absent instead of being shown as zero or invented. |
+| Google Trends via optional pytrends, labelled unofficial | No official public API exists for this use; keep it optional, rate-respecting, and visibly labelled in stored records. |
+| Stock downloads restricted to Pexels hosts with recorded license provenance | Prevents arbitrary-URL fetching (SSRF surface) and preserves license attribution on the derived asset. |
+| Autonomous chain dedupes per day/script and re-checks policy at every step | Executor polls must never duplicate work or bypass emergency stop/daily limits. |
+| Password reset returns one generic response and stores only token hashes | Prevents account enumeration and limits damage if the token table leaks. |
+| Sensitive actions require the owner role and write audit rows | Policy changes, emergency stop, disconnects, publishing outcomes, and resets are attributable. |
 
 ## Revisit when
 

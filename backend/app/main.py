@@ -18,15 +18,24 @@ from starlette.concurrency import run_in_threadpool
 from app.agents import TASK_TRANSITIONS, TASK_TYPES, TaskCreate, TaskTransition
 from app.ai import GenerateRequest, OllamaAdapter
 from app.analytics import (
-    AnalyticsError,
     fetch_facebook_metrics,
     fetch_youtube_metrics,
 )
+from app.analytics_service import (
+    AnalyticsSyncError,
+    build_audience_insights,
+    build_insights,
+    sync_job_analytics,
+)
 from app.auth import (
     LoginRequest,
+    PasswordResetConfirm,
+    PasswordResetRequest,
     RegisterRequest,
     create_access_token,
     hash_password,
+    record_audit,
+    require_owner,
     require_user,
     verify_password,
 )
@@ -47,6 +56,7 @@ from app.email_service import (
     smtp_configured,
 )
 from app.facebook_publisher import publish_reel
+from app.google_trends import GoogleTrendsError, discover_google_trends
 from app.media import RightsConfirmation
 from app.memory import MemoryCreate, MemoryUpdate, serialize_memory
 from app.models import (
@@ -58,6 +68,7 @@ from app.models import (
     MemoryEntry,
     OAuthCredential,
     OAuthState,
+    PasswordResetToken,
     PlatformAccount,
     PublishingJob,
     RenderJob,
@@ -65,6 +76,7 @@ from app.models import (
     Storyboard,
     TaskExecution,
     TrendRecord,
+    TrendSnapshot,
     User,
 )
 from app.publishing import (
@@ -86,6 +98,12 @@ from app.script_service import (
     fact_check_script,
 )
 from app.script_service import generate_script as generate_script_content
+from app.stock_media import (
+    StockError,
+    download_stock_video,
+    search_stock_videos,
+    validate_download_url,
+)
 from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
@@ -97,7 +115,7 @@ from app.voice import (
     whisper_available,
 )
 from app.voice_service import VoiceoverGenerationError, generate_voiceover_asset
-from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
+from app.youtube_publisher import refresh_access_token, upload_video
 
 settings = get_settings()
 
@@ -257,6 +275,77 @@ def current_user(user: Annotated[User, Depends(require_user)]) -> dict:
         "role": user.role,
         "is_active": user.is_active,
     }
+
+
+@app.post("/api/v1/auth/password-reset/request", tags=["auth"])
+async def request_password_reset(
+    payload: PasswordResetRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Always returns the same generic response (no account enumeration)."""
+
+    email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if user and user.is_active:
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = datetime.now(UTC)
+        db.query(PasswordResetToken).filter(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        ).update({"used_at": now}, synchronize_session=False)
+        db.add(
+            PasswordResetToken(
+                user_id=user.id,
+                token_hash=token_hash,
+                expires_at=now + timedelta(hours=1),
+            )
+        )
+        record_audit(db, user.id, "password_reset_requested", {})
+        db.commit()
+        if smtp_configured():
+            subject = "[TRENDORA AI] Password reset"
+            text_body = (
+                "A password reset was requested for your TRENDORA AI account.\n"
+                f"Use this token within 1 hour: {token}\n"
+                "If you did not request this, ignore this email."
+            )
+            try:
+                await run_in_threadpool(
+                    send_email,
+                    recipient=user.email,
+                    subject=subject,
+                    text_body=text_body,
+                    html_body=text_body.replace("\n", "<br/>"),
+                )
+            except (EmailNotConfigured, EmailDeliveryError):
+                pass
+    return {"status": "ok"}
+
+
+@app.post("/api/v1/auth/password-reset/confirm", tags=["auth"])
+def confirm_password_reset(
+    payload: PasswordResetConfirm,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    token_hash = hashlib.sha256(payload.token.encode("utf-8")).hexdigest()
+    reset = db.query(PasswordResetToken).filter(PasswordResetToken.token_hash == token_hash).first()
+    now = datetime.now(UTC)
+    if not reset or reset.used_at is not None:
+        raise HTTPException(status_code=400, detail={"error": "invalid_or_expired_token"})
+    expires_at = reset.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= now:
+        raise HTTPException(status_code=400, detail={"error": "invalid_or_expired_token"})
+    user = db.get(User, reset.user_id)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=400, detail={"error": "invalid_or_expired_token"})
+    user.password_hash = hash_password(payload.new_password)
+    reset.used_at = now
+    record_audit(db, user.id, "password_reset_completed", {})
+    db.commit()
+    return {"status": "password_updated"}
 
 
 def create_oauth_authorization(platform: str, user: User, db: Session) -> dict:
@@ -584,11 +673,12 @@ def read_automation_policy(
 def update_automation_policy(
     payload: AutomationPolicyUpdate,
     db: Annotated[Session, Depends(get_db)],
-    user: Annotated[User, Depends(require_user)],
+    user: Annotated[User, Depends(require_owner)],
 ) -> dict:
     policy = get_or_create_policy(user.id, db)
     for field, value in payload.model_dump().items():
         setattr(policy, field, value)
+    record_audit(db, user.id, "automation_policy_updated", {"mode": policy.mode})
     db.commit()
     db.refresh(policy)
     return serialize_policy(policy)
@@ -597,7 +687,7 @@ def update_automation_policy(
 @app.post("/api/v1/automation/emergency-stop", tags=["automation"])
 def trigger_emergency_stop(
     db: Annotated[Session, Depends(get_db)],
-    user: Annotated[User, Depends(require_user)],
+    user: Annotated[User, Depends(require_owner)],
 ) -> dict:
     policy = get_or_create_policy(user.id, db)
     policy.emergency_stop = True
@@ -605,6 +695,7 @@ def trigger_emergency_stop(
         PublishingJob.user_id == user.id,
         PublishingJob.status.in_(("draft", "needs_approval", "queued")),
     ).update({"status": "cancelled"}, synchronize_session=False)
+    record_audit(db, user.id, "emergency_stop_triggered", {})
     db.commit()
     return {"emergency_stop": True}
 
@@ -759,6 +850,159 @@ async def discover_youtube_trends(
         ) from exc
 
     return persist_youtube_observations(db, videos, region_code)
+
+
+class GoogleTrendDiscoverRequest(BaseModel):
+    keywords: list[str] = Field(min_length=1, max_length=5)
+    geo: str = Field(default="NP", pattern=r"^[A-Z]{2}$")
+    timeframe: str = Field(default="now 1-d", max_length=40)
+
+
+@app.post("/api/v1/trends/discover/google", tags=["trends"])
+async def discover_google_trends_endpoint(
+    payload: GoogleTrendDiscoverRequest,
+    user: Annotated[User, Depends(require_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    del user
+    try:
+        records = await run_in_threadpool(
+            discover_google_trends,
+            payload.keywords,
+            geo=payload.geo,
+            timeframe=payload.timeframe,
+        )
+    except GoogleTrendsError as exc:
+        status = 503 if exc.code == "pytrends_not_installed" else 502
+        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+
+    observed_at = datetime.now(UTC)
+    created = 0
+    output: list[dict] = []
+    for record in records:
+        source_record_id = f"{payload.geo}:{payload.timeframe}:{record['topic']}:{observed_at.date().isoformat()}"
+        existing = (
+            db.query(TrendRecord)
+            .filter(
+                TrendRecord.source == "google_trends",
+                TrendRecord.source_record_id == source_record_id,
+            )
+            .first()
+        )
+        if existing:
+            existing.measured_data = record
+            existing.observed_at = observed_at
+            output.append(serialize_trend(existing))
+            continue
+        trend = TrendRecord(
+            source="google_trends",
+            source_record_id=source_record_id,
+            topic=record["topic"],
+            category=None,
+            source_url=None,
+            measured_data=record,
+            confidence_estimate=None,
+            opportunity_score_estimate=None,
+            observed_at=observed_at,
+        )
+        db.add(trend)
+        db.flush()
+        db.add(
+            TrendSnapshot(
+                trend_id=trend.id,
+                measured_data=record,
+                observed_at=observed_at,
+            )
+        )
+        created += 1
+        output.append(serialize_trend(trend))
+    db.commit()
+    return {"items_returned": len(records), "new_records": created, "trends": output}
+
+
+class StockSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=120)
+    per_page: int = Field(default=5, ge=1, le=10)
+
+
+@app.post("/api/v1/stock/search", tags=["media"])
+async def search_stock_endpoint(
+    payload: StockSearchRequest,
+    user: Annotated[User, Depends(require_user)],
+) -> list[dict]:
+    del user
+    if not settings.pexels_api_key:
+        raise HTTPException(status_code=503, detail={"error": "stock_not_configured"})
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            return await search_stock_videos(
+                query=payload.query,
+                api_key=settings.pexels_api_key,
+                client=client,
+                per_page=payload.per_page,
+            )
+    except StockError as exc:
+        raise HTTPException(status_code=502, detail={"error": exc.code}) from exc
+
+
+class StockDownloadRequest(BaseModel):
+    url: str = Field(min_length=10, max_length=2048)
+    title: str = Field(default="", max_length=300)
+
+
+@app.post("/api/v1/stock/download", tags=["media"], status_code=201)
+async def download_stock_endpoint(
+    payload: StockDownloadRequest,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    if not settings.pexels_api_key:
+        raise HTTPException(status_code=503, detail={"error": "stock_not_configured"})
+    try:
+        validate_download_url(payload.url)
+    except StockError as exc:
+        raise HTTPException(status_code=422, detail={"error": exc.code}) from exc
+
+    stock_id = uuid4()
+    storage_key = f"media/{stock_id}.mp4"
+    destination = settings.media_storage_path / storage_key
+    try:
+        metadata = await run_in_threadpool(
+            download_stock_video,
+            url=payload.url,
+            destination=destination,
+            max_bytes=settings.max_video_upload_bytes,
+        )
+    except StockError as exc:
+        destination.unlink(missing_ok=True)
+        status = 413 if exc.code == "stock_video_too_large" else 502
+        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+
+    existing = db.query(MediaAsset).filter(
+        MediaAsset.user_id == user.id,
+        MediaAsset.sha256 == metadata["sha256"],
+    ).first()
+    if existing:
+        destination.unlink(missing_ok=True)
+        return serialize_media_asset(existing)
+
+    filename = payload.title.strip()[:80] or "pexels-stock-video"
+    asset = MediaAsset(
+        id=stock_id,
+        user_id=user.id,
+        original_filename=f"{filename}.mp4",
+        content_type="video/mp4",
+        size_bytes=metadata["size_bytes"],
+        sha256=metadata["sha256"],
+        storage_key=storage_key,
+        provenance="stock_pexels",
+        rights_status="user_confirmed",
+        rights_note="Downloaded from Pexels under the Pexels License (free to use); verify current terms before commercial distribution.",
+    )
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+    return serialize_media_asset(asset)
 
 
 @app.post("/api/v1/strategies", tags=["content"], status_code=201)
@@ -948,7 +1192,7 @@ def list_platform_accounts(
 def disconnect_platform_account(
     account_id: UUID,
     db: Annotated[Session, Depends(get_db)],
-    user: Annotated[User, Depends(require_user)],
+    user: Annotated[User, Depends(require_owner)],
 ) -> dict:
     account = db.get(PlatformAccount, account_id)
     if not account or account.user_id != user.id:
@@ -965,6 +1209,7 @@ def disconnect_platform_account(
         PublishingJob.platform_account_id == account.id,
         PublishingJob.status.in_(("draft", "needs_approval", "queued")),
     ).update({"status": "cancelled"}, synchronize_session=False)
+    record_audit(db, user.id, "platform_account_disconnected", {"platform": account.platform})
     db.commit()
     return {"id": str(account.id), "status": "disconnected"}
 
@@ -1434,79 +1679,34 @@ async def sync_publishing_analytics(
     job = db.get(PublishingJob, job_id)
     if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "publishing_job_not_found"})
-    if job.status != "succeeded" or not job.external_post_id:
-        raise HTTPException(status_code=409, detail={"error": "job_not_published"})
-    account = db.get(PlatformAccount, job.platform_account_id)
-    if not account or account.user_id != user.id:
-        raise HTTPException(status_code=404, detail={"error": "platform_account_not_found"})
-    credential = (
-        db.query(OAuthCredential)
-        .filter(OAuthCredential.platform_account_id == account.id)
-        .first()
-    )
-    if not credential:
-        raise HTTPException(status_code=409, detail={"error": "platform_credentials_unavailable"})
     try:
-        vault = TokenVault()
-        access_token = vault.decrypt(credential.encrypted_access_token)
-        if job.platform == "youtube":
-            expiration = credential.token_expires_at
-            if expiration and expiration.tzinfo is None:
-                expiration = expiration.replace(tzinfo=UTC)
-            if expiration and expiration <= datetime.now(UTC) + timedelta(seconds=60):
-                if not credential.encrypted_refresh_token:
-                    raise HTTPException(status_code=409, detail={"error": "youtube_authorization_expired"})
-                refresh_token = vault.decrypt(credential.encrypted_refresh_token)
-                async with httpx.AsyncClient(timeout=20) as client:
-                    access_token, expires_in = await refresh_access_token(
-                        refresh_token,
-                        settings.google_client_id,
-                        settings.google_client_secret,
-                        client,
-                    )
-                credential.encrypted_access_token = vault.encrypt(access_token)
-                credential.token_expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
-                credential.updated_at = datetime.now(UTC)
-                db.commit()
-    except HTTPException:
-        raise
-    except (ValueError, YouTubePublishError) as exc:
-        raise HTTPException(status_code=503, detail={"error": "platform_authorization_unavailable"}) from exc
-
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            if job.platform == "youtube":
-                metrics = await fetch_youtube_metrics(
-                    access_token=access_token,
-                    video_id=job.external_post_id,
-                    client=client,
-                )
-                source = "youtube_videos_statistics"
-            else:
-                metrics = await fetch_facebook_metrics(
-                    access_token=access_token,
-                    video_id=job.external_post_id,
-                    client=client,
-                    api_version=settings.meta_api_version,
-                )
-                source = "facebook_video_insights"
-    except AnalyticsError as exc:
-        raise HTTPException(status_code=502, detail={"error": exc.code}) from exc
-
-    snapshot = AnalyticsSnapshot(
-        user_id=user.id,
-        publishing_job_id=job.id,
-        platform=job.platform,
-        external_post_id=job.external_post_id,
-        metrics=metrics,
-        source=source,
-        observed_at=datetime.now(UTC),
-    )
-    db.add(snapshot)
-    db.commit()
-    db.refresh(snapshot)
+        snapshot = await sync_job_analytics(
+            db,
+            job,
+            user,
+            fetch_youtube=fetch_youtube_metrics,
+            fetch_facebook=fetch_facebook_metrics,
+            refresh_fn=refresh_access_token,
+        )
+    except AnalyticsSyncError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
     return serialize_analytics_snapshot(snapshot)
 
+
+@app.get("/api/v1/analytics/insights", tags=["analytics"])
+def read_analytics_insights(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    return build_insights(db, user)
+
+
+@app.get("/api/v1/audience/insights", tags=["audience"])
+def read_audience_insights(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    return build_audience_insights(db, user)
 
 @app.get("/api/v1/memory", tags=["memory"])
 def list_memory(
@@ -1609,6 +1809,44 @@ def send_test_email(
     except EmailDeliveryError as exc:
         raise HTTPException(status_code=502, detail={"error": "email_delivery_failed"}) from exc
     return {"status": "sent", "recipient": user.email}
+
+
+@app.post("/api/v1/email/weekly-report", tags=["email"])
+def send_weekly_report(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    if not smtp_configured():
+        raise HTTPException(status_code=503, detail={"error": "smtp_not_configured"})
+    insights = build_insights(db, user)
+    lines = [
+        "Your TRENDORA AI weekly performance summary is ready.",
+        f"Posts with measured metrics: {insights['posts_with_metrics']}",
+        f"Total measured views: {insights['total_views']}",
+        f"Average engagement rate: {insights['average_engagement_rate'] if insights['average_engagement_rate'] is not None else 'not enough measured data'}",
+    ]
+    for platform, entry in sorted(insights["platforms"].items()):
+        lines.append(
+            f"{platform}: {entry['posts']} posts, {entry['total_views']} measured views"
+        )
+    if insights["top_posts"]:
+        top = insights["top_posts"][0]
+        lines.append(
+            f"Top post: {top['platform']} {top['external_post_id']} "
+            f"({top['metrics'].get('view_count', top['metrics'].get('total_views', 'no view data'))} views)"
+        )
+    subject = "[TRENDORA AI] Weekly performance report"
+    text_body = "\n".join(lines)
+    html_body = "<br/>".join(line.replace("<", "&lt;").replace(">", "&gt;") for line in lines)
+    try:
+        send_email(recipient=user.email, subject=subject, text_body=text_body, html_body=html_body)
+    except EmailNotConfigured as exc:
+        raise HTTPException(status_code=503, detail={"error": "smtp_not_configured"}) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=502, detail={"error": "email_delivery_failed"}) from exc
+    record_audit(db, user.id, "weekly_report_sent", {"posts": insights["posts_with_metrics"]})
+    db.commit()
+    return {"status": "sent", "recipient": user.email, "posts_with_metrics": insights["posts_with_metrics"]}
 
 
 def serialize_analytics_snapshot(snapshot: AnalyticsSnapshot) -> dict:

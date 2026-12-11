@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models import User
+from app.models import AuditLog, User
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -32,6 +32,19 @@ class LoginRequest(BaseModel):
 
     email: EmailStr
     password: str = Field(min_length=12, max_length=128)
+
+
+class PasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=10, max_length=256)
+    new_password: str = Field(min_length=12, max_length=128)
 
 
 def hash_password(password: str) -> str:
@@ -81,3 +94,18 @@ def require_user(
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail={"error": "inactive_or_unknown_user"})
     return user
+
+
+OWNER_ROLES = {"owner", "admin"}
+
+
+def require_owner(
+    user: Annotated[User, Depends(require_user)],
+) -> User:
+    if (user.role or "owner") not in OWNER_ROLES:
+        raise HTTPException(status_code=403, detail={"error": "owner_role_required"})
+    return user
+
+
+def record_audit(db: Session, user_id: UUID | None, action: str, detail: dict | None = None) -> None:
+    db.add(AuditLog(user_id=user_id, action=action, detail=detail or {}))

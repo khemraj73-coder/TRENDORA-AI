@@ -9,6 +9,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.analytics import fetch_facebook_metrics, fetch_youtube_metrics
+from app.analytics_service import AnalyticsSyncError, sync_job_analytics
 from app.config import get_settings
 from app.database import SessionLocal
 from app.facebook_publisher import publish_reel
@@ -164,11 +166,17 @@ def _execute_trend_research(db, task, execution, settings) -> dict:
     region = str((task.input_data or {}).get("region") or "US")
     videos = asyncio.run(YouTubeTrendProvider(settings.youtube_data_api_key).discover(region))
     result = persist_youtube_observations(db, videos, region)
+    ranked_topics = [
+        str(video.title)
+        for video in sorted(videos, key=lambda item: int(getattr(item, "view_count", 0) or 0), reverse=True)
+        if getattr(video, "title", None)
+    ]
     return {
         "source": result["source"],
         "items_returned": result["items_returned"],
         "new_records": result["new_records"],
         "region": region,
+        "top_topics": ranked_topics[:5],
     }
 
 
@@ -281,6 +289,59 @@ TASK_HANDLERS = {
 }
 
 
+def sync_all_analytics() -> dict[str, int]:
+    """Refresh measured metrics for recently published jobs."""
+
+    settings = get_settings()
+    counts = {"processed": 0, "succeeded": 0, "failed": 0}
+    try:
+        with SessionLocal() as db:
+            jobs = (
+                db.query(PublishingJob)
+                .filter(
+                    PublishingJob.status == "succeeded",
+                    PublishingJob.external_post_id.isnot(None),
+                )
+                .order_by(PublishingJob.published_at.desc())
+                .limit(settings.publishing_batch_size)
+                .all()
+            )
+            job_ids = [job.id for job in jobs]
+
+        for job_id in job_ids:
+            counts["processed"] += 1
+            try:
+                with SessionLocal() as db:
+                    job = db.get(PublishingJob, job_id)
+                    user = db.get(User, job.user_id) if job else None
+                    if not job or not user:
+                        counts["failed"] += 1
+                        continue
+                    asyncio.run(
+                        sync_job_analytics(
+                            db,
+                            job,
+                            user,
+                            fetch_youtube=fetch_youtube_metrics,
+                            fetch_facebook=fetch_facebook_metrics,
+                            refresh_fn=refresh_access_token,
+                        )
+                    )
+                    counts["succeeded"] += 1
+            except AnalyticsSyncError as exc:
+                counts["failed"] += 1
+                logger.warning(
+                    "Analytics sync failed",
+                    extra={"job_id": str(job_id), "error": exc.code},
+                )
+            except (SQLAlchemyError, RuntimeError):
+                counts["failed"] += 1
+                logger.exception("Analytics sync worker error", extra={"job_id": str(job_id)})
+    except SQLAlchemyError:
+        logger.exception("Analytics sync poll failed")
+    return counts
+
+
 def create_daily_autonomous_plans() -> dict[str, int]:
     """Create one daily trend-research task per eligible autonomous user.
 
@@ -350,6 +411,144 @@ class _TaskFailure(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+def _autonomous_eligible(db, user_id) -> bool:
+    from app.models import AutomationPolicy
+
+    policy = db.get(AutomationPolicy, user_id)
+    return bool(
+        policy
+        and policy.mode == "autonomous"
+        and not policy.emergency_stop
+        and policy.daily_publish_limit > 0
+    )
+
+
+def _task_exists_today(db, user_id, task_type: str, marker: str) -> bool:
+    day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = (
+        db.query(AgentTask)
+        .filter(
+            AgentTask.user_id == user_id,
+            AgentTask.task_type == task_type,
+            AgentTask.created_at >= day_start,
+        )
+        .all()
+    )
+    return any(str((row.input_data or {}).get("source", "")) == marker for row in rows)
+
+
+def _chain_autonomous_next(db, task, result_data: dict) -> None:
+    """Queue the next autonomous pipeline step after a successful task.
+
+    Chain: trend_research -> script_writing -> fact_check + copyright_check
+    -> voice_generation (only when both quality checks passed). Every step
+    re-checks the user's autonomous permission and is deduped per day/script
+    so scheduled polls cannot create duplicates.
+    """
+
+    if not _autonomous_eligible(db, task.user_id):
+        return
+
+    if task.task_type == "trend_research":
+        if _task_exists_today(db, task.user_id, "script_writing", "autonomous_chain"):
+            return
+        from app.models import ContentStrategy
+
+        strategy = (
+            db.query(ContentStrategy)
+            .filter(ContentStrategy.user_id == task.user_id)
+            .order_by(ContentStrategy.created_at.desc())
+            .first()
+        )
+        if not strategy:
+            return
+        topics = result_data.get("top_topics") or []
+        topic = str(topics[0]) if topics else "Today's trending topic"
+        user = db.get(User, task.user_id)
+        languages = []
+        if user is not None and getattr(user, "profile", None) is not None:
+            languages = getattr(user.profile, "preferred_languages", []) or []
+        db.add(
+            AgentTask(
+                user_id=task.user_id,
+                task_type="script_writing",
+                status="queued",
+                input_data={
+                    "strategy_id": str(strategy.id),
+                    "topic": topic[:300],
+                    "language": str(languages[0]) if languages else "en",
+                    "duration_seconds": 45,
+                    "source": "autonomous_chain",
+                    "region": result_data.get("region", "US"),
+                },
+            )
+        )
+        return
+
+    if task.task_type == "script_writing":
+        script_id = result_data.get("script_id")
+        if not script_id:
+            return
+        for check_type in ("fact_check", "copyright_check"):
+            exists = (
+                db.query(AgentTask.id)
+                .filter(
+                    AgentTask.user_id == task.user_id,
+                    AgentTask.task_type == check_type,
+                )
+                .all()
+            )
+            already = False
+            for (existing_id,) in exists:
+                existing_task = db.get(AgentTask, existing_id)
+                if existing_task and str((existing_task.input_data or {}).get("script_id")) == str(script_id):
+                    already = True
+                    break
+            if not already:
+                db.add(
+                    AgentTask(
+                        user_id=task.user_id,
+                        task_type=check_type,
+                        status="queued",
+                        input_data={"script_id": str(script_id), "source": "autonomous_chain"},
+                    )
+                )
+        return
+
+    if task.task_type in {"fact_check", "copyright_check"}:
+        script_id = (task.input_data or {}).get("script_id")
+        if not script_id:
+            return
+        script = db.get(Script, UUID(str(script_id)))
+        if not script:
+            return
+        if script.fact_check_status != "passed" or script.copyright_status != "passed":
+            return
+        existing_voice = (
+            db.query(AgentTask)
+            .filter(
+                AgentTask.user_id == task.user_id,
+                AgentTask.task_type == "voice_generation",
+                AgentTask.status.in_(("queued", "running", "succeeded")),
+            )
+            .all()
+        )
+        if any(str((row.input_data or {}).get("script_id")) == str(script.id) for row in existing_voice):
+            return
+        db.add(
+            AgentTask(
+                user_id=task.user_id,
+                task_type="voice_generation",
+                status="queued",
+                input_data={
+                    "script_id": str(script.id),
+                    "language": script.language,
+                    "source": "autonomous_chain",
+                },
+            )
+        )
 
 
 def process_agent_tasks() -> dict[str, int]:
@@ -442,6 +641,19 @@ def process_agent_tasks() -> dict[str, int]:
                     execution.status = "succeeded"
                     execution.result_data = result_data
                     execution.completed_at = datetime.now(UTC)
+                if task:
+                    try:
+                        _chain_autonomous_next(db, task, result_data or {})
+                    except SQLAlchemyError:
+                        db.rollback()
+                        task = db.get(AgentTask, task_id)
+                        execution = db.get(TaskExecution, execution_id)
+                        if task:
+                            task.status = "succeeded"
+                        if execution:
+                            execution.status = "succeeded"
+                            execution.result_data = result_data
+                            execution.completed_at = datetime.now(UTC)
                 db.commit()
                 counts["succeeded"] += 1
     except SQLAlchemyError:
@@ -475,6 +687,15 @@ def main() -> None:
         "interval",
         seconds=60,
         id="agent-task-executor",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(UTC),
+    )
+    scheduler.add_job(
+        sync_all_analytics,
+        "interval",
+        minutes=settings.analytics_sync_interval_minutes,
+        id="analytics-sync",
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(UTC),
