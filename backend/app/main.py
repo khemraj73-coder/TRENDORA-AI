@@ -73,11 +73,11 @@ from app.publishing import (
     PublishingTransition,
 )
 from app.publishing_service import PublishExecutionError, run_publishing_job
+from app.render_service import RenderExecutionError, execute_render_job
 from app.rendering import (
     PROFILES,
     RenderError,
     RenderJobCreate,
-    build_ass_subtitles,
     render_video,
 )
 from app.script_service import (
@@ -90,15 +90,13 @@ from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
 from app.voice import (
-    VOICE_ENGINES,
     VoiceError,
     VoiceoverRequest,
-    engine_available,
-    resolve_engine,
     synthesize_with_engine,
     transcribe_media,
     whisper_available,
 )
+from app.voice_service import VoiceoverGenerationError, generate_voiceover_asset
 from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
 
 settings = get_settings()
@@ -1209,125 +1207,11 @@ async def run_render_job(
     job = db.get(RenderJob, job_id)
     if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "render_job_not_found"})
-    if job.status == "succeeded":
-        return serialize_render_job(job)
-    if job.status == "running":
-        raise HTTPException(status_code=409, detail={"error": "render_already_running"})
-    if job.status not in {"queued", "failed"}:
-        raise HTTPException(status_code=409, detail={"error": "invalid_render_state"})
-
-    source = db.get(MediaAsset, job.source_media_asset_id)
-    if not source or source.user_id != user.id:
-        raise HTTPException(status_code=404, detail={"error": "source_media_not_found"})
-    if source.rights_status != "user_confirmed":
-        raise HTTPException(
-            status_code=409, detail={"error": "media_rights_not_confirmed"}
-        )
-    input_path = settings.media_storage_path / source.storage_key
-    if not input_path.is_file():
-        raise HTTPException(status_code=409, detail={"error": "source_media_file_missing"})
-
-    output_key = f"renders/{job.id}.mp4"
-    output_path = settings.media_storage_path / output_key
-    job.status = "running"
-    job.started_at = datetime.now(UTC)
-    job.completed_at = None
-    job.attempts += 1
-    job.progress = 5
-    job.error_data = None
-    db.commit()
-
-    subtitle_path: Path | None = None
-    if job.storyboard_id:
-        storyboard = db.get(Storyboard, job.storyboard_id)
-        if storyboard and storyboard.scenes:
-            subtitle_path = settings.media_storage_path / f"renders/{job.id}.ass"
-            build_ass_subtitles(storyboard.scenes, subtitle_path)
-
-    voiceover_path: Path | None = None
-    if job.voiceover_media_asset_id:
-        voiceover_asset = db.get(MediaAsset, job.voiceover_media_asset_id)
-        if not voiceover_asset or voiceover_asset.user_id != user.id:
-            raise HTTPException(status_code=404, detail={"error": "voiceover_asset_not_found"})
-        asset_root = settings.media_storage_path.resolve()
-        candidate = (asset_root / voiceover_asset.storage_key).resolve()
-        if not candidate.is_relative_to(asset_root) or not candidate.is_file():
-            raise HTTPException(status_code=409, detail={"error": "voiceover_asset_unavailable"})
-        voiceover_path = candidate
-
     try:
-        metadata = await run_in_threadpool(
-            render_video,
-            input_path=input_path,
-            output_path=output_path,
-            profile_name=job.profile,
-            max_duration_seconds=job.max_duration_seconds,
-            timeout_seconds=job.timeout_seconds,
-            max_output_bytes=job.max_output_bytes,
-            threads=settings.render_threads,
-            ffmpeg_binary=settings.ffmpeg_binary,
-            ffprobe_binary=settings.ffprobe_binary,
-            max_concurrency=settings.render_max_concurrency,
-            subtitle_path=subtitle_path,
-            voiceover_path=voiceover_path,
-        )
-    except RenderError as exc:
-        output_path.unlink(missing_ok=True)
-        job = db.get(RenderJob, job_id) or job
-        job.status = "failed"
-        job.progress = 0
-        job.error_data = {"error": exc.code}
-        if exc.detail:
-            job.error_data["detail"] = exc.detail[:1000]
-        job.completed_at = datetime.now(UTC)
-        db.commit()
-        raise render_http_error(exc) from exc
-    except Exception as exc:
-        db.rollback()
-        output_path.unlink(missing_ok=True)
-        failed_job = db.get(RenderJob, job_id)
-        if failed_job:
-            failed_job.status = "failed"
-            failed_job.progress = 0
-            failed_job.error_data = {"error": "render_worker_failed"}
-            failed_job.completed_at = datetime.now(UTC)
-            db.commit()
-        raise HTTPException(
-            status_code=500, detail={"error": "render_worker_failed"}
-        ) from exc
-
-    existing_asset = db.query(MediaAsset).filter(
-        MediaAsset.user_id == user.id,
-        MediaAsset.sha256 == metadata["sha256"],
-    ).first()
-    if existing_asset:
-        output_path.unlink(missing_ok=True)
-        output_asset = existing_asset
-    else:
-        output_asset = MediaAsset(
-            id=uuid4(),
-            user_id=user.id,
-            original_filename=f"{Path(source.original_filename).stem}-vertical.mp4",
-            content_type="video/mp4",
-            size_bytes=metadata["size_bytes"],
-            sha256=metadata["sha256"],
-            storage_key=output_key,
-            provenance="rendered",
-            rights_status=source.rights_status,
-            rights_note=f"Derived from user-confirmed source media asset {source.id}.",
-        )
-        db.add(output_asset)
-    job.output_media_asset_id = output_asset.id
-    job.output_size_bytes = metadata["size_bytes"]
-    job.output_sha256 = metadata["sha256"]
-    job.output_duration_seconds = metadata["duration_seconds"]
-    job.status = "succeeded"
-    job.progress = 100
-    job.completed_at = datetime.now(UTC)
-    db.commit()
-    db.refresh(job)
-    return serialize_render_job(job)
-
+        completed = await execute_render_job(db, job, user, render_fn=render_video)
+    except RenderExecutionError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
+    return serialize_render_job(completed)
 
 @app.post("/api/v1/publishing/jobs", tags=["publishing"], status_code=201)
 def create_publishing_job(
@@ -1886,96 +1770,23 @@ async def generate_script_voiceover(
     script = db.get(Script, script_id)
     if not script or script.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "script_not_found"})
-
     request = payload or VoiceoverRequest()
-    if request.engine != "auto" and request.engine not in VOICE_ENGINES:
-        raise HTTPException(status_code=422, detail={"error": "unsupported_voice_engine"})
-    language = request.language or script.language
-
-    reference_path: Path | None = None
-    if request.reference_media_asset_id:
-        reference_asset = db.get(MediaAsset, request.reference_media_asset_id)
-        if not reference_asset or reference_asset.user_id != user.id:
-            raise HTTPException(status_code=404, detail={"error": "reference_asset_not_found"})
-        asset_root = settings.media_storage_path.resolve()
-        candidate = (asset_root / reference_asset.storage_key).resolve()
-        if not candidate.is_relative_to(asset_root) or not candidate.is_file():
-            raise HTTPException(status_code=409, detail={"error": "reference_asset_unavailable"})
-        reference_path = candidate
-
-    def _available(engine_name: str) -> bool:
-        return engine_available(
-            engine_name,
-            piper_binary=settings.piper_binary,
-            piper_voice_model=settings.piper_voice_model,
-        )
-
-    engine = resolve_engine(
-        request.engine,
-        language,
-        has_reference=reference_path is not None,
-        is_available=_available,
-    )
-    if not _available(engine):
-        raise HTTPException(status_code=503, detail={"error": f"{engine}_not_configured"})
-
-    voiceover_id = uuid4()
-    storage_key = f"voiceovers/{voiceover_id}.wav"
-    output_path = settings.media_storage_path / storage_key
     try:
-        metadata = await run_in_threadpool(
-            synthesize_with_engine,
-            engine=engine,
-            text=script.narration,
-            language=language,
-            output_path=output_path,
+        asset = await generate_voiceover_asset(
+            db,
+            user,
+            script,
+            engine=request.engine,
             voice=request.voice,
-            reference_path=reference_path,
+            language=request.language,
             exaggeration=request.exaggeration,
             speed=request.speed,
-            device=settings.tts_device,
-            piper_binary=settings.piper_binary,
-            piper_voice_model=settings.piper_voice_model,
-            timeout_seconds=settings.tts_timeout_seconds,
+            reference_media_asset_id=request.reference_media_asset_id,
+            synthesize_fn=synthesize_with_engine,
         )
-    except VoiceError as exc:
-        output_path.unlink(missing_ok=True)
-        error_status = {
-            "piper_not_configured": 503,
-            "kokoro_not_configured": 503,
-            "chatterbox_not_configured": 503,
-            "engine_language_unsupported": 422,
-            "engine_voice_required": 422,
-            "unsupported_voice_engine": 422,
-            "tts_timeout": 504,
-        }
-        raise HTTPException(
-            status_code=error_status.get(exc.code, 502),
-            detail={"error": exc.code},
-        ) from exc
-
-    digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
-    asset = MediaAsset(
-        id=voiceover_id,
-        user_id=user.id,
-        original_filename=f"{Path(script.topic).stem or 'script'}-voiceover.wav",
-        content_type="audio/wav",
-        size_bytes=metadata["size_bytes"],
-        sha256=digest,
-        storage_key=storage_key,
-        provenance="voiceover",
-        rights_status="user_confirmed",
-        rights_note=(
-            f"Generated from user-owned script narration with the local "
-            f"{metadata.get('engine', engine)} TTS engine "
-            f"(voice: {metadata.get('voice', 'default')})."
-        ),
-    )
-    db.add(asset)
-    db.commit()
-    db.refresh(asset)
+    except VoiceoverGenerationError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
     return serialize_media_asset(asset)
-
 
 @app.post("/api/v1/media-assets/{asset_id}/transcribe-subtitles", tags=["media"], status_code=201)
 async def transcribe_media_subtitles(

@@ -2,7 +2,7 @@
 
 ## Known issues and release blockers
 
-- **Agent executor covers four task types.** `trend_research`, `script_writing`, `fact_check`, and `copyright_check` execute in the worker; remaining types (voice, render, publish, learning) stay queued for explicit transitions or their dedicated pipelines. Fact-check results are model estimates, not verified accuracy.
+- **Agent executor covers six task types.** `trend_research`, `script_writing`, `fact_check`, `copyright_check`, `voice_generation`, and `video_render` execute in the worker through the same services as the API; remaining types (audience, strategy, storyboard, subtitle, thumbnail, publish, learning) stay queued for explicit transitions or their dedicated pipelines. Fact-check results are model estimates, not verified accuracy. The daily planner only seeds trend research — full autonomous daily content planning is not implemented.
 - **Render execution is synchronous.** Render jobs run inside the API process threadpool with a per-process concurrency slot; a durable multi-instance render queue is still required.
 - **Uncertain YouTube upload delivery requires manual review.** Provider timeout after upload starts may mean the video was accepted; such jobs are not retried automatically. Check the channel before a manual recovery.
 - **No independent rights/license verification.** The current checkbox is a user attestation; it does not validate the claim.

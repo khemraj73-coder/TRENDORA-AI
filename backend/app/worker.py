@@ -14,6 +14,8 @@ from app.database import SessionLocal
 from app.facebook_publisher import publish_reel
 from app.models import AgentTask, PublishingJob, Script, TaskExecution, User
 from app.publishing_service import PublishExecutionError, run_publishing_job
+from app.render_service import RenderExecutionError, execute_render_job
+from app.rendering import render_video
 from app.script_service import (
     ScriptGenerationError,
     copyright_check_script,
@@ -21,6 +23,8 @@ from app.script_service import (
 )
 from app.script_service import generate_script as generate_script_content
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
+from app.voice import synthesize_with_engine
+from app.voice_service import VoiceoverGenerationError, generate_voiceover_asset
 from app.youtube_publisher import refresh_access_token, upload_video
 
 logger = logging.getLogger("trendora.worker")
@@ -149,6 +153,8 @@ EXECUTABLE_TASK_AGENTS = {
     "script_writing": "script_writer",
     "fact_check": "fact_checker",
     "copyright_check": "copyright_agent",
+    "voice_generation": "voice_agent",
+    "video_render": "video_creator",
 }
 
 
@@ -217,12 +223,127 @@ def _execute_copyright_check(db, task, execution, settings) -> dict:
     return copyright_check_script(db, user, script)
 
 
+def _execute_voice_generation(db, task, execution, settings) -> dict:
+    data = task.input_data or {}
+    try:
+        script_id = UUID(str(data["script_id"]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise _TaskFailure("missing_task_input") from exc
+    script = db.get(Script, script_id)
+    user = db.get(User, task.user_id)
+    if not script or not user or script.user_id != user.id:
+        raise _TaskFailure("script_not_found")
+    reference_id = data.get("reference_media_asset_id")
+    asset = asyncio.run(
+        generate_voiceover_asset(
+            db,
+            user,
+            script,
+            engine=str(data.get("engine") or "auto"),
+            voice=str(data.get("voice") or ""),
+            language=str(data.get("language") or ""),
+            exaggeration=float(data.get("exaggeration") or 0.5),
+            speed=float(data.get("speed") or 1.0),
+            reference_media_asset_id=UUID(str(reference_id)) if reference_id else None,
+            synthesize_fn=synthesize_with_engine,
+        )
+    )
+    return {"voiceover_media_asset_id": str(asset.id), "engine": asset.rights_note or ""}
+
+
+def _execute_video_render(db, task, execution, settings) -> dict:
+    data = task.input_data or {}
+    try:
+        render_job_id = UUID(str(data["render_job_id"]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise _TaskFailure("missing_task_input") from exc
+    from app.models import RenderJob
+
+    job = db.get(RenderJob, render_job_id)
+    user = db.get(User, task.user_id)
+    if not job or not user or job.user_id != user.id:
+        raise _TaskFailure("render_job_not_found")
+    completed = asyncio.run(execute_render_job(db, job, user, render_fn=render_video))
+    return {
+        "render_job_id": str(completed.id),
+        "output_media_asset_id": str(completed.output_media_asset_id) if completed.output_media_asset_id else None,
+        "status": completed.status,
+    }
+
+
 TASK_HANDLERS = {
     "trend_research": _execute_trend_research,
     "script_writing": _execute_script_writing,
     "fact_check": _execute_fact_check,
     "copyright_check": _execute_copyright_check,
+    "voice_generation": _execute_voice_generation,
+    "video_render": _execute_video_render,
 }
+
+
+def create_daily_autonomous_plans() -> dict[str, int]:
+    """Create one daily trend-research task per eligible autonomous user.
+
+    Eligibility: autonomous mode, emergency stop off, daily limit above
+    zero, active account. Idempotent per UTC day — repeated polls on the
+    same day create nothing.
+    """
+
+    from app.models import AutomationPolicy
+
+    counts = {"eligible": 0, "created": 0, "skipped": 0}
+    day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        with SessionLocal() as db:
+            policies = (
+                db.query(AutomationPolicy)
+                .filter(
+                    AutomationPolicy.mode == "autonomous",
+                    AutomationPolicy.emergency_stop.is_(False),
+                    AutomationPolicy.daily_publish_limit > 0,
+                )
+                .all()
+            )
+            for policy in policies:
+                user = db.get(User, policy.user_id)
+                if not user or not user.is_active:
+                    counts["skipped"] += 1
+                    continue
+                counts["eligible"] += 1
+                existing = (
+                    db.query(AgentTask.id)
+                    .filter(
+                        AgentTask.user_id == user.id,
+                        AgentTask.task_type == "trend_research",
+                        AgentTask.created_at >= day_start,
+                    )
+                    .first()
+                )
+                if existing:
+                    counts["skipped"] += 1
+                    continue
+                region = "US"
+                profile = getattr(user, "profile", None)
+                languages = getattr(profile, "preferred_languages", None) or []
+                if "ne" in languages:
+                    region = "NP"
+                db.add(
+                    AgentTask(
+                        user_id=user.id,
+                        task_type="trend_research",
+                        status="queued",
+                        input_data={
+                            "region": region,
+                            "source": "daily_planner",
+                            "date": day_start.date().isoformat(),
+                        },
+                    )
+                )
+                counts["created"] += 1
+            db.commit()
+    except SQLAlchemyError:
+        logger.exception("Daily autonomous planner failed")
+    return counts
 
 
 class _TaskFailure(Exception):
@@ -291,7 +412,14 @@ def process_agent_tasks() -> dict[str, int]:
                     db.commit()
                     counts["failed"] += 1
                     continue
-                except (ScriptGenerationError, httpx.HTTPError, ValueError, SQLAlchemyError):
+                except (
+                    ScriptGenerationError,
+                    VoiceoverGenerationError,
+                    RenderExecutionError,
+                    httpx.HTTPError,
+                    ValueError,
+                    SQLAlchemyError,
+                ) as exc:
                     db.rollback()
                     task = db.get(AgentTask, task_id)
                     execution = db.get(TaskExecution, execution_id)
@@ -299,7 +427,7 @@ def process_agent_tasks() -> dict[str, int]:
                         task.status = "failed"
                     if execution:
                         execution.status = "failed"
-                        execution.error_data = {"error": "agent_task_failed"}
+                        execution.error_data = {"error": getattr(exc, "code", "agent_task_failed")}
                         execution.completed_at = datetime.now(UTC)
                     db.commit()
                     counts["failed"] += 1
@@ -347,6 +475,15 @@ def main() -> None:
         "interval",
         seconds=60,
         id="agent-task-executor",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(UTC),
+    )
+    scheduler.add_job(
+        create_daily_autonomous_plans,
+        "interval",
+        minutes=60,
+        id="daily-autonomous-planner",
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(UTC),
