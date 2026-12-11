@@ -15,6 +15,12 @@
 - Docker Compose runtime: **not verified**; the Compose plugin/daemon is not available in the environment. YAML parsing is not a container test.
 - External integrations: no real Google/Meta OAuth, YouTube API, Ollama model, or SMTP calls were made.
 
+## Local setup verification (2026-12-12, this Windows host)
+
+- Piper Nepali TTS: live synthesis verified (`ne_NP-google-medium` via `piper-tts`, 5.2s WAV). Fixed UTF-8 stdin/stdout handling for Devanagari text in all subprocess adapters (Piper stdin, Whisper/FFmpeg output capture) and SRT filename handling in transcription.
+- Whisper: whisper.cpp v1.9.2 (`whisper-cli.exe`) + `ggml-base.bin` transcribed the Piper Nepali WAV (cues/timing correct; base model mis-recognizes Nepali script as Arabic — a larger model is needed for accurate Nepali transcripts).
+- PostgreSQL: portable PostgreSQL 19 binaries — Alembic `upgrade head` through `0016` and `check` (metadata parity) pass against a live local server. Docker runtime remains unverified (Docker not installed on this host).
+
 ## Warning
 
 Pytest reports one upstream `StarletteDeprecationWarning` because the current TestClient integration uses `httpx`. It does not fail the suite; revisit when compatible replacement dependencies are available.

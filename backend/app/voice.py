@@ -384,6 +384,8 @@ def transcribe_media(
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_seconds,
             check=False,
             shell=False,
@@ -395,7 +397,7 @@ def transcribe_media(
     if result.returncode != 0:
         raise VoiceError("transcription_failed")
 
-    srt_path = srt_base.with_suffix(".srt")
+    srt_path = Path(f"{srt_base}.srt")
     if not srt_path.is_file():
         raise VoiceError("transcription_failed")
     scenes = parse_srt(srt_path.read_text(encoding="utf-8", errors="replace"))

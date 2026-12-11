@@ -54,6 +54,8 @@ def _extract_frame(ffmpeg_binary: str, video_path: Path, frame_path: Path, size:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
             shell=False,

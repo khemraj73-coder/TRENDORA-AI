@@ -40,7 +40,7 @@
 | Analytics and learning | Partially implemented | Manual + scheduled auto-sync of measured YouTube/Facebook metrics (migration `0013`), channel watch-time totals when the Analytics scope is granted, deterministic insights/audience aggregates, and a learning cycle that stores measured observations as unverified agent memory; automated strategy adjustment from observations remains manual/planner-mediated |
 | Email and notifications | Partially implemented | Configurable SMTP with branded templates, publish-result notifications, weekly performance reports, password-reset mail, and owner test-send; delivery only claimed after SMTP acceptance |
 | Memory controls | Implemented | Owner-scoped list/create/update/delete/export API and AI Memory dashboard page |
-| Deployment/backup | Foundation only | Compose configuration exists; Docker daemon/cloud/HTTPS/backup runtime not verified |
+| Deployment/backup | Foundation only | Compose configuration exists; PostgreSQL 19 migration/parity runtime-verified locally with portable binaries; Docker daemon/cloud/HTTPS/backup runtime not verified (no Docker on dev host) |
 
 ## External blockers and limitations
 
