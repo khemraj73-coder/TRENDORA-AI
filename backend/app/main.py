@@ -1,5 +1,4 @@
 import hashlib
-import itertools
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,7 +34,6 @@ from app.automation import AutomationPolicyUpdate
 from app.config import get_settings
 from app.database import engine, get_db
 from app.domain import (
-    GeneratedScript,
     GenerateScriptRequest,
     ScriptCreate,
     StoryboardCreate,
@@ -82,6 +80,12 @@ from app.rendering import (
     build_ass_subtitles,
     render_video,
 )
+from app.script_service import (
+    ScriptGenerationError,
+    copyright_check_script,
+    fact_check_script,
+)
+from app.script_service import generate_script as generate_script_content
 from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
@@ -829,95 +833,25 @@ async def generate_script(
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[User, Depends(require_user)],
 ) -> dict:
-    strategy = db.get(ContentStrategy, payload.strategy_id)
-    if not strategy or strategy.user_id != user.id:
-        raise HTTPException(status_code=404, detail={"error": "strategy_not_found"})
-
-    policy = get_or_create_policy(user.id, db)
-    enforce_content_topic_policy(policy, payload.topic)
-    restrictions = list(dict.fromkeys((strategy.restrictions or []) + policy.restricted_topics))
-    system_prompt = (
-        "You are TRENDORA AI's careful short-form script writer. Create original content. "
-        "Do not invent factual claims or pretend you researched sources. State uncertainty "
-        "where needed. Follow the user's restrictions. Return only JSON matching the schema."
-    )
-    prompt = (
-        f"Write a {payload.duration_seconds}-second vertical-video script in {payload.language}.\n"
-        f"Topic: {payload.topic}\n"
-        f"Audience and objective: {strategy.objective}\n"
-        f"Content categories: {', '.join(strategy.categories)}\n"
-        f"Restricted topics: {', '.join(restrictions)}\n"
-        "Create a concise hook, spoken narration, and timed storyboard scenes. "
-        "Scene intervals must be sequential, start at zero, and end at the requested duration."
-    )
-    adapter = OllamaAdapter(settings.ollama_base_url, settings.ollama_model)
     try:
-        generated = await adapter.generate(
-            GenerateRequest(
-                system=system_prompt,
-                prompt=prompt,
-                format=GeneratedScript.model_json_schema(),
-                temperature=0.5,
-            )
+        script, storyboard, model = await generate_script_content(
+            db,
+            user,
+            strategy_id=payload.strategy_id,
+            topic=payload.topic,
+            language=payload.language,
+            duration_seconds=payload.duration_seconds,
+            adapter_factory=OllamaAdapter,
         )
-    except httpx.ConnectError as exc:
-        raise HTTPException(status_code=503, detail={"error": "ollama_unavailable"}) from exc
-    except httpx.TimeoutException as exc:
-        raise HTTPException(status_code=504, detail={"error": "ollama_generation_timeout"}) from exc
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail={"error": "ollama_generation_failed", "status": exc.response.status_code},
-        ) from exc
-
-    try:
-        result = GeneratedScript.model_validate_json(generated["response"])
-    except (ValidationError, ValueError, KeyError) as exc:
-        raise HTTPException(status_code=502, detail={"error": "invalid_model_output"}) from exc
-
-    ordered_scenes = sorted(result.scenes, key=lambda scene: scene.start_seconds)
-    if (
-        ordered_scenes[0].start_seconds != 0
-        or ordered_scenes[-1].end_seconds != payload.duration_seconds
-        or any(scene.end_seconds <= scene.start_seconds for scene in ordered_scenes)
-        or any(
-            current.start_seconds != previous.end_seconds
-            for previous, current in itertools.pairwise(ordered_scenes)
-        )
-    ):
-        raise HTTPException(status_code=502, detail={"error": "invalid_storyboard_timing"})
-
-    generated_text = f"{result.hook}\n{result.narration}".casefold()
-    if any(restriction.casefold() in generated_text for restriction in restrictions):
-        raise HTTPException(status_code=422, detail={"error": "generated_content_violates_restrictions"})
-
-    script = Script(
-        user_id=user.id,
-        strategy_id=strategy.id,
-        topic=payload.topic,
-        language=payload.language,
-        hook=result.hook,
-        narration=result.narration,
-        duration_seconds=payload.duration_seconds,
-    )
-    db.add(script)
-    db.flush()
-    storyboard = Storyboard(
-        script_id=script.id,
-        scenes=[scene.model_dump() for scene in ordered_scenes],
-    )
-    db.add(storyboard)
-    db.commit()
-    db.refresh(script)
-    db.refresh(storyboard)
+    except ScriptGenerationError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
     return {
         "script": serialize_script(script),
         "storyboard": serialize_storyboard(storyboard),
-        "model": generated.get("model", settings.ollama_model),
+        "model": model,
         "fact_check_status": "pending",
         "copyright_status": "pending",
     }
-
 
 @app.post("/api/v1/storyboards", tags=["content"], status_code=201)
 def create_storyboard(
@@ -2093,6 +2027,33 @@ async def transcribe_media_subtitles(
     db.commit()
     db.refresh(subtitle_asset)
     return serialize_media_asset(subtitle_asset)
+
+
+@app.post("/api/v1/scripts/{script_id}/fact-check", tags=["content"])
+async def run_fact_check(
+    script_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    script = db.get(Script, script_id)
+    if not script or script.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "script_not_found"})
+    try:
+        return await fact_check_script(db, user, script, adapter_factory=OllamaAdapter)
+    except ScriptGenerationError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
+
+
+@app.post("/api/v1/scripts/{script_id}/copyright-check", tags=["content"])
+def run_copyright_check(
+    script_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_user)],
+) -> dict:
+    script = db.get(Script, script_id)
+    if not script or script.user_id != user.id:
+        raise HTTPException(status_code=404, detail={"error": "script_not_found"})
+    return copyright_check_script(db, user, script)
 
 
 def serialize_platform_account(account: PlatformAccount) -> dict:

@@ -2,7 +2,7 @@
 
 ## Latest verified milestone
 
-- Backend: `.venv/bin/pytest` — **64 passed** (real FFmpeg render/thumbnail/voiceover-mix tests included and passing on this host with FFmpeg 9.1 installed; they skip when FFmpeg is absent).
+- Backend: `.venv/bin/pytest` — **68 passed** (real FFmpeg render/thumbnail/voiceover-mix tests included and passing on this host with FFmpeg 9.1 installed; they skip when FFmpeg is absent).
 - Backend lint: `.venv/bin/ruff check backend` — **passed**.
 - Frontend: `cd frontend && npm run build` — **passed** (TypeScript and Vite production build).
 - Database: SQLite Alembic `upgrade head` through revision `0013_analytics_snapshots` — **passed**; downgrade/upgrade of `0012` verified reversible.

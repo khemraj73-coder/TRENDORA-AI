@@ -21,4 +21,5 @@
 - Add multi-engine premium TTS: Kokoro-82M (Apache) for EN/HI, Chatterbox Multilingual (MIT) zero-shot voice cloning from an owned reference clip, and Piper as the lightweight/Nepali engine, with automatic per-language selection and honest not-configured errors per engine.
 - Add narration mixing: render jobs accept an optional owned voiceover asset whose audio replaces the source track (migration `0014`).
 - Add whisper.cpp transcription to ASS subtitles behind `WHISPER_BINARY`/`WHISPER_MODEL` configuration.
+- Extract script generation into a shared service used by the API and worker; add model-assisted fact-check and deterministic duplicate/copyright checks, block publishing of flagged scripts, and execute `script_writing`/`fact_check`/`copyright_check` tasks in the worker executor.
 - Retain explicit implementation gaps for stock/AI visuals, Google Trends sourcing, production deployment, and live provider authorization. XTTS-v2 is excluded because its weights are non-commercial only.

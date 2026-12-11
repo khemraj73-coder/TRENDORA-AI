@@ -629,6 +629,38 @@ function App() {
     setEmailMessage(`Test email accepted by SMTP server for ${data.recipient ?? user?.email ?? "your account"}.`);
   }
 
+  async function runScriptQualityCheck(scriptId: string, kind: "fact-check" | "copyright-check") {
+    setPageError("");
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const response = await fetch(`${apiBase}/api/v1/scripts/${scriptId}/${kind}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = await response.json() as {
+      fact_check_status?: string;
+      copyright_status?: string;
+      notes?: string[];
+      detail?: { error?: string };
+    };
+    if (!response.ok) {
+      setPageError(data.detail?.error?.replace(/_/g, " ") || "Quality check failed.");
+      return;
+    }
+    setGeneratedContent((current) => current ? {
+      ...current,
+      script: {
+        ...current.script,
+        fact_check_status: data.fact_check_status ?? current.script.fact_check_status,
+        copyright_status: data.copyright_status ?? current.script.copyright_status,
+      },
+    } : current);
+    setPolicyMessage(
+      kind === "fact-check"
+        ? `Fact check: ${data.fact_check_status ?? "complete"}${data.notes?.length ? ` — ${data.notes.join(" ")}` : ""}`
+        : `Copyright/duplicate check: ${data.copyright_status ?? "complete"}. Flagged scripts cannot be published.`,
+    );
+  }
+
   async function generateVoiceover(scriptId: string) {
     setPageError("");
     setPolicyMessage("");
@@ -1098,6 +1130,7 @@ function App() {
                   <p><strong>Hook:</strong> {generatedContent.script.hook}</p>
                   <p>{generatedContent.script.narration}</p>
                   <p className="script-verification">Fact check: {generatedContent.script.fact_check_status} · Rights review: {generatedContent.script.copyright_status}</p>
+                  <div className="policy-actions"><button type="button" className="disconnect-button" onClick={() => void runScriptQualityCheck(generatedContent.script.id, "fact-check")}>Run fact check</button><button type="button" className="disconnect-button" onClick={() => void runScriptQualityCheck(generatedContent.script.id, "copyright-check")}>Run duplicate check</button></div>
                   <div className="data-list">{generatedContent.storyboard.scenes.map((scene, index) => <div className="data-row" key={`${scene.start_seconds}-${index}`}><span>{scene.start_seconds}s–{scene.end_seconds}s · {scene.visual_description}<small>{scene.on_screen_text}</small></span></div>)}</div>
                   <label>Voice engine<select value={voiceEngine} onChange={(event) => setVoiceEngine(event.target.value)}><option value="auto">Auto — best available for the language</option><option value="kokoro">Kokoro — premium EN/HI voices</option><option value="chatterbox">Chatterbox — expressive + voice cloning</option><option value="piper">Piper — lightweight (incl. Nepali)</option></select><small>Premium engines must be installed on the server (optional extras). Nepali uses Piper.</small></label>
                   <label>Voice name (Kokoro, optional)<input value={voiceName} onChange={(event) => setVoiceName(event.target.value)} placeholder="e.g. af_heart, hf_alpha" /></label>

@@ -150,7 +150,7 @@ def test_worker_executes_trend_research_task(tmp_path, monkeypatch) -> None:
         )
         idle_task = AgentTask(
             user_id=user.id,
-            task_type="script_writing",
+            task_type="video_render",
             status="queued",
             input_data={},
         )

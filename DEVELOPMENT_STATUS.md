@@ -29,9 +29,9 @@
 | Brand and authenticated dashboard | Partially implemented | Working API-backed screens exist; full navigation, accessibility and light theme remain |
 | Authentication and tenant boundaries | Foundation implemented | PBKDF2/JWT and ownership tests; production RBAC/session lifecycle and rate limiting remain |
 | Database and migrations | Implemented foundation | SQLite migration/parity verified through `0011`; PostgreSQL runtime not exercised |
-| Agent tasks and orchestration | Partially implemented | Command Center (`POST /api/v1/command`) turns natural-language goals into validated, persisted tasks via Ollama; tasks still progress through explicit transitions rather than a fully autonomous executor loop |
+| Agent tasks and orchestration | Partially implemented | Command Center turns natural-language goals into validated tasks; the worker executor runs `trend_research`, `script_writing`, `fact_check`, and `copyright_check` tasks end-to-end (with `TaskExecution` history). Other task types still progress through explicit transitions |
 | Trend intelligence | Partially implemented | Real YouTube chart API adapter and history; Google Trends/Meta insights and scoring validation remain |
-| Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation; no fact verification, rights agent, or quality gate |
+| Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation shared by API and worker; model-assisted fact check and deterministic duplicate/copyright checks set script statuses, and the publishing executor blocks `flagged` scripts |
 | Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation, and derived render assets; no independent license verification or object storage |
 | Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC, storyboard-linked ASS subtitle burn-in, branded thumbnails, multi-engine narration (Kokoro/Chatterbox/Piper) mixed into renders via an optional voiceover asset, and Whisper transcription to ASS subtitles (when whisper.cpp + model are configured); no image/stock selection |
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |

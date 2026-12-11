@@ -2,6 +2,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from threading import Event
+from uuid import UUID
 
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -11,8 +12,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import get_settings
 from app.database import SessionLocal
 from app.facebook_publisher import publish_reel
-from app.models import AgentTask, PublishingJob, TaskExecution, User
+from app.models import AgentTask, PublishingJob, Script, TaskExecution, User
 from app.publishing_service import PublishExecutionError, run_publishing_job
+from app.script_service import (
+    ScriptGenerationError,
+    copyright_check_script,
+    fact_check_script,
+)
+from app.script_service import generate_script as generate_script_content
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
 from app.youtube_publisher import refresh_access_token, upload_video
 
@@ -137,12 +144,101 @@ def process_due_publishing_jobs() -> dict[str, int]:
     return counts
 
 
+EXECUTABLE_TASK_AGENTS = {
+    "trend_research": "trend_hunter",
+    "script_writing": "script_writer",
+    "fact_check": "fact_checker",
+    "copyright_check": "copyright_agent",
+}
+
+
+def _execute_trend_research(db, task, execution, settings) -> dict:
+    if not settings.youtube_data_api_key:
+        raise _TaskFailure("youtube_api_key_not_configured")
+    region = str((task.input_data or {}).get("region") or "US")
+    videos = asyncio.run(YouTubeTrendProvider(settings.youtube_data_api_key).discover(region))
+    result = persist_youtube_observations(db, videos, region)
+    return {
+        "source": result["source"],
+        "items_returned": result["items_returned"],
+        "new_records": result["new_records"],
+        "region": region,
+    }
+
+
+def _execute_script_writing(db, task, execution, settings) -> dict:
+    data = task.input_data or {}
+    try:
+        strategy_id = UUID(str(data["strategy_id"]))
+        topic = str(data["topic"])
+        language = str(data.get("language") or "en")
+        duration_seconds = int(data.get("duration_seconds") or 45)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise _TaskFailure("missing_task_input") from exc
+    user = db.get(User, task.user_id)
+    if not user:
+        raise _TaskFailure("task_user_not_found")
+    script, storyboard, model = asyncio.run(
+        generate_script_content(
+            db,
+            user,
+            strategy_id=strategy_id,
+            topic=topic,
+            language=language,
+            duration_seconds=duration_seconds,
+        )
+    )
+    return {"script_id": str(script.id), "storyboard_id": str(storyboard.id), "model": model}
+
+
+def _execute_fact_check(db, task, execution, settings) -> dict:
+    data = task.input_data or {}
+    try:
+        script_id = UUID(str(data["script_id"]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise _TaskFailure("missing_task_input") from exc
+    script = db.get(Script, script_id)
+    user = db.get(User, task.user_id)
+    if not script or not user or script.user_id != user.id:
+        raise _TaskFailure("script_not_found")
+    return asyncio.run(fact_check_script(db, user, script))
+
+
+def _execute_copyright_check(db, task, execution, settings) -> dict:
+    data = task.input_data or {}
+    try:
+        script_id = UUID(str(data["script_id"]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise _TaskFailure("missing_task_input") from exc
+    script = db.get(Script, script_id)
+    user = db.get(User, task.user_id)
+    if not script or not user or script.user_id != user.id:
+        raise _TaskFailure("script_not_found")
+    return copyright_check_script(db, user, script)
+
+
+TASK_HANDLERS = {
+    "trend_research": _execute_trend_research,
+    "script_writing": _execute_script_writing,
+    "fact_check": _execute_fact_check,
+    "copyright_check": _execute_copyright_check,
+}
+
+
+class _TaskFailure(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 def process_agent_tasks() -> dict[str, int]:
     """Execute queued tasks the worker knows how to run.
 
-    Currently only ``trend_research`` is executable (YouTube chart discovery
-    through the configured API key). Other task types stay queued for the
-    explicit transition workflow instead of being silently dropped.
+    Executable types: trend research (YouTube chart discovery), script
+    writing (Ollama structured generation), fact check (model-assisted
+    review), and copyright check (deterministic duplicate detection). Other
+    task types stay queued for the explicit transition workflow instead of
+    being silently dropped.
     """
 
     settings = get_settings()
@@ -165,68 +261,64 @@ def process_agent_tasks() -> dict[str, int]:
                 if not task or task.status != "queued":
                     counts["skipped"] += 1
                     continue
-                if task.task_type != "trend_research":
+                handler = TASK_HANDLERS.get(task.task_type)
+                if handler is None:
                     counts["skipped"] += 1
                     continue
+
                 execution = TaskExecution(
                     task_id=task.id,
-                    agent_name="trend_hunter",
+                    agent_name=EXECUTABLE_TASK_AGENTS[task.task_type],
                     status="running",
                 )
                 db.add(execution)
                 task.status = "running"
                 task.attempts += 1
                 db.commit()
+                execution_id = execution.id
 
-                if not settings.youtube_data_api_key:
-                    execution.status = "failed"
-                    execution.error_data = {"error": "youtube_api_key_not_configured"}
-                    execution.completed_at = datetime.now(UTC)
-                    task.status = "failed"
-                    db.commit()
-                    counts["failed"] += 1
-                    continue
-
-                region = str((task.input_data or {}).get("region") or "US")
                 try:
-                    videos = asyncio.run(
-                        YouTubeTrendProvider(settings.youtube_data_api_key).discover(region)
-                    )
-                    result = persist_youtube_observations(db, videos, region)
-                except (httpx.HTTPError, ValueError, SQLAlchemyError):
-                    db.rollback()
+                    result_data = handler(db, task, execution, settings)
+                except _TaskFailure as exc:
                     task = db.get(AgentTask, task_id)
-                    execution = db.get(TaskExecution, execution.id) if task else None
+                    execution = db.get(TaskExecution, execution_id)
                     if task:
                         task.status = "failed"
                     if execution:
                         execution.status = "failed"
-                        execution.error_data = {"error": "trend_research_failed"}
+                        execution.error_data = {"error": exc.code}
                         execution.completed_at = datetime.now(UTC)
                     db.commit()
                     counts["failed"] += 1
-                    logger.exception("Trend research task failed", extra={"task_id": str(task_id)})
+                    continue
+                except (ScriptGenerationError, httpx.HTTPError, ValueError, SQLAlchemyError):
+                    db.rollback()
+                    task = db.get(AgentTask, task_id)
+                    execution = db.get(TaskExecution, execution_id)
+                    if task:
+                        task.status = "failed"
+                    if execution:
+                        execution.status = "failed"
+                        execution.error_data = {"error": "agent_task_failed"}
+                        execution.completed_at = datetime.now(UTC)
+                    db.commit()
+                    counts["failed"] += 1
+                    logger.exception("Agent task failed", extra={"task_id": str(task_id)})
                     continue
 
                 task = db.get(AgentTask, task_id)
-                execution = db.get(TaskExecution, execution.id)
+                execution = db.get(TaskExecution, execution_id)
                 if task:
                     task.status = "succeeded"
                 if execution:
                     execution.status = "succeeded"
-                    execution.result_data = {
-                        "source": result["source"],
-                        "items_returned": result["items_returned"],
-                        "new_records": result["new_records"],
-                        "region": region,
-                    }
+                    execution.result_data = result_data
                     execution.completed_at = datetime.now(UTC)
                 db.commit()
                 counts["succeeded"] += 1
     except SQLAlchemyError:
         logger.exception("Agent task poll failed; tasks remain queued")
     return counts
-
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")

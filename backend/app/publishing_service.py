@@ -134,6 +134,10 @@ async def run_publishing_job(
         script = db.get(Script, job.script_id)
         if not script or script.user_id != user.id:
             raise PublishExecutionError("script_not_found", http_status=404)
+        if script.fact_check_status == "flagged":
+            raise PublishExecutionError("script_fact_check_flagged", http_status=409)
+        if script.copyright_status == "flagged":
+            raise PublishExecutionError("script_copyright_flagged", http_status=409)
         content_parts.append(script.topic)
     enforce_content_topic_policy(policy, " ".join(content_parts))
 
