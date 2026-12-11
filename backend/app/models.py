@@ -244,3 +244,71 @@ class Storyboard(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class PlatformAccount(Base):
+    __tablename__ = "platform_accounts"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    platform: Mapped[str] = mapped_column(String(24), index=True)
+    external_account_id: Mapped[str | None] = mapped_column(String(256))
+    display_name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(24), default="disconnected")
+    authorized_scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "platform IN ('facebook', 'youtube')",
+            name="ck_platform_account_platform",
+        ),
+        CheckConstraint(
+            "status IN ('connected', 'authorized', 'expired', 'disconnected')",
+            name="ck_platform_account_status",
+        ),
+    )
+
+
+class PublishingJob(Base):
+    __tablename__ = "publishing_jobs"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    platform_account_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"),
+        index=True,
+    )
+    script_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("scripts.id", ondelete="SET NULL"),
+    )
+    platform: Mapped[str] = mapped_column(String(24), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    external_post_id: Mapped[str | None] = mapped_column(String(256))
+    error_data: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "platform IN ('facebook', 'youtube')",
+            name="ck_publishing_job_platform",
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'needs_approval', 'queued', 'publishing', 'succeeded', 'failed', 'cancelled')",
+            name="ck_publishing_job_status",
+        ),
+    )

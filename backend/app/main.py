@@ -30,11 +30,19 @@ from app.domain import (
 from app.models import (
     AgentTask,
     ContentStrategy,
+    PlatformAccount,
+    PublishingJob,
     Script,
     Storyboard,
     TaskExecution,
     TrendRecord,
     User,
+)
+from app.publishing import (
+    PUBLISHING_TRANSITIONS,
+    PlatformAccountCreate,
+    PublishingJobCreate,
+    PublishingTransition,
 )
 
 settings = get_settings()
@@ -439,6 +447,136 @@ def serialize_storyboard(storyboard: Storyboard) -> dict:
         "scenes": storyboard.scenes,
         "export_profile": storyboard.export_profile,
         "created_at": storyboard.created_at.isoformat(),
+    }
+
+
+@app.post("/api/v1/platform-accounts", tags=["publishing"], status_code=201)
+def create_platform_account(
+    payload: PlatformAccountCreate,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    if not db.get(User, payload.user_id):
+        raise HTTPException(status_code=404, detail={"error": "user_not_found"})
+    account = PlatformAccount(
+        user_id=payload.user_id,
+        platform=payload.platform,
+        external_account_id=payload.external_account_id,
+        display_name=payload.display_name,
+        status=payload.status,
+        authorized_scopes=payload.authorized_scopes,
+    )
+    db.add(account)
+    db.commit()
+    db.refresh(account)
+    return serialize_platform_account(account)
+
+
+@app.get("/api/v1/platform-accounts", tags=["publishing"])
+def list_platform_accounts(
+    db: Annotated[Session, Depends(get_db)],
+    user_id: Annotated[UUID | None, Query()] = None,
+) -> list[dict]:
+    query = db.query(PlatformAccount)
+    if user_id:
+        query = query.filter(PlatformAccount.user_id == user_id)
+    return [serialize_platform_account(account) for account in query.order_by(PlatformAccount.created_at.desc()).all()]
+
+
+@app.post("/api/v1/publishing/jobs", tags=["publishing"], status_code=201)
+def create_publishing_job(
+    payload: PublishingJobCreate,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    existing = db.query(PublishingJob).filter(
+        PublishingJob.idempotency_key == payload.idempotency_key
+    ).first()
+    if existing:
+        return serialize_publishing_job(existing)
+
+    account = db.get(PlatformAccount, payload.platform_account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail={"error": "platform_account_not_found"})
+    if account.user_id != payload.user_id:
+        raise HTTPException(status_code=409, detail={"error": "account_user_mismatch"})
+    if account.platform != payload.platform:
+        raise HTTPException(status_code=409, detail={"error": "platform_mismatch"})
+    if account.status not in {"connected", "authorized"}:
+        raise HTTPException(status_code=409, detail={"error": "platform_account_not_authorized"})
+
+    job = PublishingJob(
+        user_id=payload.user_id,
+        platform_account_id=payload.platform_account_id,
+        script_id=payload.script_id,
+        platform=payload.platform,
+        status="draft",
+        payload=payload.payload,
+        idempotency_key=payload.idempotency_key,
+        scheduled_at=payload.scheduled_at,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return serialize_publishing_job(job)
+
+
+@app.post("/api/v1/publishing/jobs/{job_id}/transition", tags=["publishing"])
+def transition_publishing_job(
+    job_id: UUID,
+    payload: PublishingTransition,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    job = db.get(PublishingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail={"error": "publishing_job_not_found"})
+    if payload.status not in PUBLISHING_TRANSITIONS.get(job.status, set()):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "invalid_publishing_transition",
+                "from": job.status,
+                "to": payload.status,
+            },
+        )
+    job.status = payload.status
+    if payload.external_post_id:
+        job.external_post_id = payload.external_post_id
+    if payload.error_data:
+        job.error_data = payload.error_data
+    if payload.status == "succeeded":
+        job.published_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(job)
+    return serialize_publishing_job(job)
+
+
+def serialize_platform_account(account: PlatformAccount) -> dict:
+    return {
+        "id": str(account.id),
+        "user_id": str(account.user_id),
+        "platform": account.platform,
+        "external_account_id": account.external_account_id,
+        "display_name": account.display_name,
+        "status": account.status,
+        "authorized_scopes": account.authorized_scopes,
+        "created_at": account.created_at.isoformat(),
+    }
+
+
+def serialize_publishing_job(job: PublishingJob) -> dict:
+    return {
+        "id": str(job.id),
+        "user_id": str(job.user_id),
+        "platform_account_id": str(job.platform_account_id),
+        "script_id": str(job.script_id) if job.script_id else None,
+        "platform": job.platform,
+        "status": job.status,
+        "payload": job.payload,
+        "idempotency_key": job.idempotency_key,
+        "external_post_id": job.external_post_id,
+        "error": job.error_data,
+        "scheduled_at": job.scheduled_at.isoformat() if job.scheduled_at else None,
+        "published_at": job.published_at.isoformat() if job.published_at else None,
+        "created_at": job.created_at.isoformat(),
     }
 
 

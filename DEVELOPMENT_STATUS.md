@@ -2,7 +2,7 @@
 
 ## Current milestones: Phases 1–3 foundation, persistence, and core domain
 
-**State:** Foundation, persistence, orchestration, content domain, Ollama adapter, and JWT/PBKDF2 authentication are implemented and verified. Publishing OAuth, scheduled workers, and production video remain incomplete or external-credential dependent.
+**State:** Foundation, persistence, orchestration, content domain, Ollama adapter, JWT/PBKDF2 authentication, and publishing job foundations are implemented and verified. OAuth provider calls, scheduled workers, analytics ingestion, and production video remain incomplete or external-credential dependent.
 
 ### Verified at start
 
@@ -24,6 +24,7 @@
 - Added a real Ollama HTTP adapter that reports unavailable services explicitly.
 - Added Docker Compose and separate frontend/backend containers.
 - Added registration, login, bearer-token verification, RBAC role fields, and authentication tests.
+- Added platform account statuses and idempotent publishing job lifecycle models/routes.
 
 ## Feature completion matrix
 
@@ -39,6 +40,7 @@
 | Facebook / YouTube, publishing, analytics | Awaiting implementation and external authorization | No provider is connected |
 | Authentication, email, scheduling | Not implemented | Security/session foundation and SMTP are not production-ready |
 | Docker deployment | Implemented foundation | Compose and container definitions exist; live cloud infrastructure not provisioned |
+| Publishing job control | Implemented foundation | Account authorization, idempotency, approval/queue transitions and tests pass; no real Meta/Google API call |
 
 ### Next exact development task
 
