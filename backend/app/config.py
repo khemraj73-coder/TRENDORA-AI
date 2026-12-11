@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     whisper_binary: str = "whisper-cli"
     whisper_model: str = ""
     whisper_timeout_seconds: Annotated[int, Field(ge=10, le=1800)] = 300
+    tts_device: str = "cpu"
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

@@ -18,4 +18,7 @@
 - Add a scheduled publishing worker: due queued jobs execute within saved permissions, defer on emergency stop/daily cap, and never auto-retry uncertain deliveries. Add a trend-research agent-task executor.
 - Add measured analytics sync (YouTube statistics / Facebook video insights), owner-scoped memory CRUD/export, and branded SMTP email notifications with honest not-configured reporting.
 - Add storyboard ASS subtitle burn-in, branded thumbnail generation, Piper script voiceovers, a Command Center natural-language planner, and per-client auth rate limiting.
-- Retain explicit implementation gaps for Whisper transcription, narration mixing into renders, stock/AI visuals, Google Trends sourcing, production deployment, and live provider authorization.
+- Add multi-engine premium TTS: Kokoro-82M (Apache) for EN/HI, Chatterbox Multilingual (MIT) zero-shot voice cloning from an owned reference clip, and Piper as the lightweight/Nepali engine, with automatic per-language selection and honest not-configured errors per engine.
+- Add narration mixing: render jobs accept an optional owned voiceover asset whose audio replaces the source track (migration `0014`).
+- Add whisper.cpp transcription to ASS subtitles behind `WHISPER_BINARY`/`WHISPER_MODEL` configuration.
+- Retain explicit implementation gaps for stock/AI visuals, Google Trends sourcing, production deployment, and live provider authorization. XTTS-v2 is excluded because its weights are non-commercial only.

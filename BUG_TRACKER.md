@@ -6,7 +6,7 @@
 - **Render execution is synchronous.** Render jobs run inside the API process threadpool with a per-process concurrency slot; a durable multi-instance render queue is still required.
 - **Uncertain YouTube upload delivery requires manual review.** Provider timeout after upload starts may mean the video was accepted; such jobs are not retried automatically. Check the channel before a manual recovery.
 - **No independent rights/license verification.** The current checkbox is a user attestation; it does not validate the claim.
-- **Voiceover is generated separately from renders.** Piper narration WAVs are stored as assets, but automatic narration mixing into rendered videos and Whisper transcription are not implemented.
+- **Premium TTS engines are not installed by default.** Kokoro/Chatterbox are optional extras with heavy torch stacks; without them narration falls back according to the selected engine and reports `<engine>_not_configured`. Nepali narration is Piper-only (lower quality) because Kokoro/Chatterbox do not support `ne`.
 - **Analytics lacks watch-time/retention.** Those metrics need the YouTube Analytics API scope (`yt-analytics.readonly`), which is not currently requested during OAuth.
 - **No live provider verification.** Google/Meta OAuth, trend discovery, and upload require provider credentials and approved accounts that are not configured in the environment.
 - **Docker runtime unverified.** Docker Compose CLI/plugin was unavailable. YAML parsing is not equivalent to container startup.

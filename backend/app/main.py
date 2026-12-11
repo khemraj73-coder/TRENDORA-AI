@@ -86,9 +86,12 @@ from app.thumbnail import ThumbnailCreate, ThumbnailError, generate_thumbnail
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
 from app.voice import (
+    VOICE_ENGINES,
     VoiceError,
-    piper_available,
-    synthesize_narration,
+    VoiceoverRequest,
+    engine_available,
+    resolve_engine,
+    synthesize_with_engine,
     transcribe_media,
     whisper_available,
 )
@@ -1944,29 +1947,78 @@ async def generate_script_voiceover(
     script_id: UUID,
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[User, Depends(require_user)],
+    payload: VoiceoverRequest | None = None,
 ) -> dict:
     script = db.get(Script, script_id)
     if not script or script.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "script_not_found"})
-    if not piper_available(settings.piper_binary, settings.piper_voice_model):
-        raise HTTPException(status_code=503, detail={"error": "piper_not_configured"})
+
+    request = payload or VoiceoverRequest()
+    if request.engine != "auto" and request.engine not in VOICE_ENGINES:
+        raise HTTPException(status_code=422, detail={"error": "unsupported_voice_engine"})
+    language = request.language or script.language
+
+    reference_path: Path | None = None
+    if request.reference_media_asset_id:
+        reference_asset = db.get(MediaAsset, request.reference_media_asset_id)
+        if not reference_asset or reference_asset.user_id != user.id:
+            raise HTTPException(status_code=404, detail={"error": "reference_asset_not_found"})
+        asset_root = settings.media_storage_path.resolve()
+        candidate = (asset_root / reference_asset.storage_key).resolve()
+        if not candidate.is_relative_to(asset_root) or not candidate.is_file():
+            raise HTTPException(status_code=409, detail={"error": "reference_asset_unavailable"})
+        reference_path = candidate
+
+    def _available(engine_name: str) -> bool:
+        return engine_available(
+            engine_name,
+            piper_binary=settings.piper_binary,
+            piper_voice_model=settings.piper_voice_model,
+        )
+
+    engine = resolve_engine(
+        request.engine,
+        language,
+        has_reference=reference_path is not None,
+        is_available=_available,
+    )
+    if not _available(engine):
+        raise HTTPException(status_code=503, detail={"error": f"{engine}_not_configured"})
 
     voiceover_id = uuid4()
     storage_key = f"voiceovers/{voiceover_id}.wav"
     output_path = settings.media_storage_path / storage_key
     try:
         metadata = await run_in_threadpool(
-            synthesize_narration,
+            synthesize_with_engine,
+            engine=engine,
             text=script.narration,
+            language=language,
             output_path=output_path,
+            voice=request.voice,
+            reference_path=reference_path,
+            exaggeration=request.exaggeration,
+            speed=request.speed,
+            device=settings.tts_device,
             piper_binary=settings.piper_binary,
-            voice_model=settings.piper_voice_model,
+            piper_voice_model=settings.piper_voice_model,
             timeout_seconds=settings.tts_timeout_seconds,
         )
     except VoiceError as exc:
         output_path.unlink(missing_ok=True)
-        status = 503 if exc.code == "piper_not_configured" else 502
-        raise HTTPException(status_code=status, detail={"error": exc.code}) from exc
+        error_status = {
+            "piper_not_configured": 503,
+            "kokoro_not_configured": 503,
+            "chatterbox_not_configured": 503,
+            "engine_language_unsupported": 422,
+            "engine_voice_required": 422,
+            "unsupported_voice_engine": 422,
+            "tts_timeout": 504,
+        }
+        raise HTTPException(
+            status_code=error_status.get(exc.code, 502),
+            detail={"error": exc.code},
+        ) from exc
 
     digest = hashlib.sha256(output_path.read_bytes()).hexdigest()
     asset = MediaAsset(
@@ -1979,7 +2031,11 @@ async def generate_script_voiceover(
         storage_key=storage_key,
         provenance="voiceover",
         rights_status="user_confirmed",
-        rights_note="Generated from user-owned script narration with the configured local Piper voice.",
+        rights_note=(
+            f"Generated from user-owned script narration with the local "
+            f"{metadata.get('engine', engine)} TTS engine "
+            f"(voice: {metadata.get('voice', 'default')})."
+        ),
     )
     db.add(asset)
     db.commit()

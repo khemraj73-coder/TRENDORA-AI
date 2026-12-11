@@ -28,7 +28,7 @@ def test_voiceover_endpoint_uses_configured_piper(tmp_path, monkeypatch) -> None
     voice_model.write_bytes(b"model")
     monkeypatch.setattr(settings, "media_storage_path", media_root)
     monkeypatch.setattr(settings, "piper_voice_model", str(voice_model))
-    monkeypatch.setattr("app.main.piper_available", lambda binary, model: True)
+    monkeypatch.setattr("app.main.engine_available", lambda engine, **kwargs: True)
     app.dependency_overrides[get_db] = override_db
 
     with Session(engine) as session:
@@ -59,11 +59,12 @@ def test_voiceover_endpoint_uses_configured_piper(tmp_path, monkeypatch) -> None
         )
 
     def fake_synthesize(**kwargs):
+        assert kwargs["engine"] == "piper"  # Nepali script resolves to Piper
         kwargs["output_path"].parent.mkdir(parents=True, exist_ok=True)
         kwargs["output_path"].write_bytes(b"RIFFfakewav")
-        return {"size_bytes": 11, "voice_model": "voice.onnx"}
+        return {"size_bytes": 11, "engine": "piper", "voice": "voice.onnx"}
 
-    monkeypatch.setattr("app.main.synthesize_narration", fake_synthesize)
+    monkeypatch.setattr("app.main.synthesize_with_engine", fake_synthesize)
     client = TestClient(app)
     response = client.post(f"/api/v1/scripts/{script_id}/voiceover")
     assert response.status_code == 201, response.text
@@ -113,7 +114,7 @@ def test_voiceover_endpoint_reports_missing_piper(tmp_path, monkeypatch) -> None
             is_active=True,
         )
 
-    monkeypatch.setattr("app.main.piper_available", lambda binary, model: False)
+    monkeypatch.setattr("app.main.engine_available", lambda engine, **kwargs: False)
     client = TestClient(app)
     response = client.post(f"/api/v1/scripts/{script_id}/voiceover")
     assert response.status_code == 503

@@ -33,7 +33,7 @@
 | Trend intelligence | Partially implemented | Real YouTube chart API adapter and history; Google Trends/Meta insights and scoring validation remain |
 | Strategy/script/storyboard | Partially implemented | Ollama-powered structured generation; no fact verification, rights agent, or quality gate |
 | Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation, and derived render assets; no independent license verification or object storage |
-| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC, storyboard-linked ASS subtitle burn-in, branded thumbnails, and Piper narration WAV generation from scripts; no Whisper captions, automatic narration mixing into renders, or image/stock selection |
+| Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC, storyboard-linked ASS subtitle burn-in, branded thumbnails, multi-engine narration (Kokoro/Chatterbox/Piper) mixed into renders via an optional voiceover asset, and Whisper transcription to ASS subtitles (when whisper.cpp + model are configured); no image/stock selection |
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
 | Facebook OAuth and publishing | Implemented, externally gated | Resumable `video_reels` adapter (initialize → chunked transfer → finish) behind the shared policy-checked executor; mocked-transport tests pass; live publishing requires an approved Meta app and authorized Page |
 | Scheduling/autonomy | Partially implemented | Worker polls due queued jobs (`PUBLISHING_POLL_SECONDS`), re-checks policy/account/rights, defers on emergency stop/daily cap, and marks definite failures failed; uncertain deliveries require manual review. The agent executor currently runs only `trend_research` tasks |
@@ -52,7 +52,7 @@
 
 ## Next exact development task
 
-External-gate verification and production hardening: configure Google/Meta app credentials and verify one live OAuth + publish + analytics cycle per platform; install a Piper binary/voice model (and optionally Whisper) on the deployment host; then exercise Docker Compose runtime, PostgreSQL migration, backups, and HTTPS termination in the target environment.
+External-gate verification and production hardening: configure Google/Meta app credentials and verify one live OAuth + publish + analytics cycle per platform; install the premium TTS extras (`pip install -e "backend[kokoro]"` plus espeak-ng, or `[chatterbox]` with a GPU recommended) and a Piper Nepali voice for Nepali narration; then exercise Docker Compose runtime, PostgreSQL migration, backups, and HTTPS termination in the target environment.
 
 ## Completion policy
 

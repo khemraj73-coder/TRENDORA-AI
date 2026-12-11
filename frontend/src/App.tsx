@@ -66,8 +66,10 @@ type PublishingJob = {
 type MediaAsset = {
   id: string;
   original_filename: string;
+  content_type: string;
   size_bytes: number;
   sha256: string;
+  provenance: string;
   rights_status: string;
   rights_note: string | null;
   created_at: string;
@@ -215,6 +217,10 @@ function App() {
   const [commandInstruction, setCommandInstruction] = useState("");
   const [commandResult, setCommandResult] = useState<{ summary: string; model: string; tasks: Array<{ id: string; title: string; task_type: string; status: string }> } | null>(null);
   const [commandBusy, setCommandBusy] = useState(false);
+  const [voiceEngine, setVoiceEngine] = useState("auto");
+  const [voiceName, setVoiceName] = useState("");
+  const [referenceAssetId, setReferenceAssetId] = useState("");
+  const [renderVoiceoverId, setRenderVoiceoverId] = useState("");
   const [trendMessage, setTrendMessage] = useState("");
   const [pageError, setPageError] = useState("");
   const [dashboardCounts, setDashboardCounts] = useState<DashboardCounts | null>(null);
@@ -629,7 +635,12 @@ function App() {
     const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/scripts/${scriptId}/voiceover`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${authToken}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        engine: voiceEngine,
+        voice: voiceName,
+        reference_media_asset_id: referenceAssetId || null,
+      }),
     });
     const data = await response.json() as { original_filename?: string; detail?: { error?: string } };
     if (!response.ok) {
@@ -692,7 +703,8 @@ function App() {
           user_id: user?.id,
           media_asset_id: asset.id,
           profile: "reel-vertical",
-          idempotency_key: `render:${asset.id}`,
+          voiceover_media_asset_id: renderVoiceoverId || null,
+          idempotency_key: `render:${asset.id}:${renderVoiceoverId || "none"}`,
         }),
       });
       const createData = await createResponse.json() as RenderJob & { detail?: { error?: string } };
@@ -1052,6 +1064,7 @@ function App() {
                 <label>YouTube title<input maxLength={100} value={publishTitle} onChange={(event) => setPublishTitle(event.target.value)} /></label>
                 {publishMessage && <p className="success-message" role="status">{publishMessage}</p>}
                 {mediaAssets.length === 0 ? <p>No videos uploaded yet.</p> : <div className="data-list">{mediaAssets.map((asset) => <div className="data-row" key={asset.id}><span>{asset.original_filename}<small>{(asset.size_bytes / 1_000_000).toFixed(1)} MB · SHA-256 {asset.sha256.slice(0, 12)}…</small></span><div className="account-actions"><strong>{asset.rights_status.replace("_", " ")}</strong>{asset.rights_status === "unverified" ? <button type="button" className="disconnect-button" onClick={() => void confirmVideoRights(asset.id)}>Confirm rights</button> : <><button type="button" className="disconnect-button" disabled={renderBusyId === asset.id} onClick={() => void renderMediaAsset(asset)}>{renderBusyId === asset.id ? "Rendering…" : "Render vertical"}</button><button type="button" className="disconnect-button" onClick={() => void createThumbnail(asset)}>Thumbnail</button><button type="button" className="publish-button" disabled={!selectedYoutubeAccount || !publishTitle.trim()} onClick={() => void publishMediaAsset(asset)}>Publish privately</button></>}</div></div>)}</div>}
+                <label>Voiceover for renders (optional)<select value={renderVoiceoverId} onChange={(event) => setRenderVoiceoverId(event.target.value)}><option value="">Keep source audio</option>{mediaAssets.filter((asset) => asset.provenance === "voiceover").map((asset) => <option value={asset.id} key={asset.id}>{asset.original_filename}</option>)}</select></label>
                 <h3>Render jobs</h3>
                 {renderJobs.length === 0 ? <p>No render jobs created yet.</p> : <div className="data-list">{renderJobs.map((job) => <div className="data-row" key={job.id}><span>{job.profile} · {job.status}<small>{job.error?.error || (job.output_duration_seconds ? `${job.output_duration_seconds.toFixed(1)}s · ${((job.output_size_bytes || 0) / 1_000_000).toFixed(1)} MB` : `attempt ${job.attempts} · limit ${job.max_duration_seconds}s`)}</small></span><strong>{job.progress}%</strong></div>)}</div>}
               </div>
@@ -1086,7 +1099,10 @@ function App() {
                   <p>{generatedContent.script.narration}</p>
                   <p className="script-verification">Fact check: {generatedContent.script.fact_check_status} · Rights review: {generatedContent.script.copyright_status}</p>
                   <div className="data-list">{generatedContent.storyboard.scenes.map((scene, index) => <div className="data-row" key={`${scene.start_seconds}-${index}`}><span>{scene.start_seconds}s–{scene.end_seconds}s · {scene.visual_description}<small>{scene.on_screen_text}</small></span></div>)}</div>
-                  <button type="button" className="auth-submit" onClick={() => void generateVoiceover(generatedContent.script.id)}>Generate voiceover (Piper) <span>🎙</span></button>
+                  <label>Voice engine<select value={voiceEngine} onChange={(event) => setVoiceEngine(event.target.value)}><option value="auto">Auto — best available for the language</option><option value="kokoro">Kokoro — premium EN/HI voices</option><option value="chatterbox">Chatterbox — expressive + voice cloning</option><option value="piper">Piper — lightweight (incl. Nepali)</option></select><small>Premium engines must be installed on the server (optional extras). Nepali uses Piper.</small></label>
+                  <label>Voice name (Kokoro, optional)<input value={voiceName} onChange={(event) => setVoiceName(event.target.value)} placeholder="e.g. af_heart, hf_alpha" /></label>
+                  <label>Reference voice clip for cloning (optional)<select value={referenceAssetId} onChange={(event) => setReferenceAssetId(event.target.value)}><option value="">No cloning — use default voice</option>{mediaAssets.filter((asset) => asset.content_type.startsWith("audio") || asset.provenance === "voiceover").map((asset) => <option value={asset.id} key={asset.id}>{asset.original_filename}</option>)}</select></label>
+                  <button type="button" className="auth-submit" onClick={() => void generateVoiceover(generatedContent.script.id)}>Generate voiceover <span>🎙</span></button>
                 </article>}
               </div>
             </section>
