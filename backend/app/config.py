@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     render_max_output_bytes: Annotated[int, Field(ge=1_000_000, le=2_000_000_000)] = 500_000_000
     render_max_concurrency: Annotated[int, Field(ge=1, le=4)] = 1
     render_threads: Annotated[int, Field(ge=1, le=8)] = 2
+    publishing_poll_seconds: Annotated[int, Field(ge=5, le=3600)] = 30
+    publishing_batch_size: Annotated[int, Field(ge=1, le=50)] = 5
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

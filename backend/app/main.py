@@ -11,7 +11,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
-from sqlalchemy import func, text, update
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -36,6 +36,7 @@ from app.domain import (
     StoryboardCreate,
     StrategyCreate,
 )
+from app.facebook_publisher import publish_reel
 from app.media import RightsConfirmation
 from app.models import (
     AgentTask,
@@ -58,6 +59,7 @@ from app.publishing import (
     PublishingJobCreate,
     PublishingTransition,
 )
+from app.publishing_service import PublishExecutionError, run_publishing_job
 from app.rendering import (
     PROFILES,
     RenderError,
@@ -66,7 +68,7 @@ from app.rendering import (
 )
 from app.token_vault import TokenVault
 from app.trends import YouTubeTrendProvider, persist_youtube_observations
-from app.youtube_publisher import YouTubePublishError, refresh_access_token, upload_video
+from app.youtube_publisher import refresh_access_token, upload_video
 
 settings = get_settings()
 
@@ -1494,148 +1496,18 @@ async def publish_video_now(
     job = db.get(PublishingJob, job_id)
     if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail={"error": "publishing_job_not_found"})
-    if job.status != "queued":
-        raise HTTPException(status_code=409, detail={"error": "publishing_job_not_queued"})
-    if job.platform != "youtube":
-        raise HTTPException(status_code=501, detail={"error": "facebook_publisher_not_implemented"})
-    if job.scheduled_at and job.scheduled_at > datetime.now(UTC):
-        raise HTTPException(status_code=409, detail={"error": "publishing_job_scheduled_for_future"})
-
-    account = db.get(PlatformAccount, job.platform_account_id)
-    if not account or account.user_id != user.id or account.status != "authorized":
-        raise HTTPException(status_code=409, detail={"error": "youtube_account_not_authorized"})
-    if "https://www.googleapis.com/auth/youtube.upload" not in account.authorized_scopes:
-        raise HTTPException(status_code=403, detail={"error": "youtube_upload_scope_required"})
-    policy = get_or_create_policy(user.id, db)
-    if policy.emergency_stop:
-        raise HTTPException(status_code=423, detail={"error": "emergency_stop_enabled"})
-    if "youtube" not in policy.allowed_platforms:
-        raise HTTPException(status_code=403, detail={"error": "platform_not_allowed"})
-    publish_day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    other_jobs_today = (
-        db.query(PublishingJob)
-        .filter(
-            PublishingJob.user_id == user.id,
-            PublishingJob.id != job.id,
-            PublishingJob.status.in_(("queued", "publishing", "succeeded")),
-            func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at) >= publish_day_start,
-            func.coalesce(PublishingJob.scheduled_at, PublishingJob.created_at)
-            < publish_day_start + timedelta(days=1),
+    try:
+        completed = await run_publishing_job(
+            db,
+            job,
+            user,
+            upload_video_fn=upload_video,
+            publish_reel_fn=publish_reel,
+            refresh_token_fn=refresh_access_token,
         )
-        .count()
-    )
-    if other_jobs_today >= policy.daily_publish_limit:
-        raise HTTPException(status_code=429, detail={"error": "daily_publish_limit_reached"})
-    content_parts = [
-        value for value in job.payload.values() if isinstance(value, str)
-    ]
-    if job.script_id:
-        script = db.get(Script, job.script_id)
-        if not script or script.user_id != user.id:
-            raise HTTPException(status_code=404, detail={"error": "script_not_found"})
-        content_parts.append(script.topic)
-    enforce_content_topic_policy(policy, " ".join(content_parts))
-
-    try:
-        asset_id = UUID(str(job.payload["video_asset_id"]))
-    except (KeyError, ValueError, TypeError) as exc:
-        raise HTTPException(status_code=422, detail={"error": "video_asset_required"}) from exc
-    asset = db.get(MediaAsset, asset_id)
-    if not asset or asset.user_id != user.id:
-        raise HTTPException(status_code=404, detail={"error": "media_asset_not_found"})
-    if asset.rights_status != "user_confirmed":
-        raise HTTPException(status_code=403, detail={"error": "media_rights_confirmation_required"})
-    if job.media_asset_id and job.media_asset_id != asset.id:
-        raise HTTPException(status_code=409, detail={"error": "publishing_job_asset_mismatch"})
-
-    credential = (
-        db.query(OAuthCredential)
-        .filter(OAuthCredential.platform_account_id == account.id)
-        .first()
-    )
-    if not credential:
-        raise HTTPException(status_code=409, detail={"error": "youtube_credentials_unavailable"})
-    try:
-        vault = TokenVault()
-        access_token = vault.decrypt(credential.encrypted_access_token)
-        expiration = credential.token_expires_at
-        if expiration and expiration.tzinfo is None:
-            expiration = expiration.replace(tzinfo=UTC)
-        if expiration and expiration <= datetime.now(UTC) + timedelta(seconds=60):
-            if not credential.encrypted_refresh_token:
-                account.status = "expired"
-                db.commit()
-                raise HTTPException(status_code=409, detail={"error": "youtube_authorization_expired"})
-            refresh_token = vault.decrypt(credential.encrypted_refresh_token)
-            async with httpx.AsyncClient(timeout=20) as client:
-                access_token, expires_in = await refresh_access_token(
-                    refresh_token,
-                    settings.google_client_id,
-                    settings.google_client_secret,
-                    client,
-                )
-            credential.encrypted_access_token = vault.encrypt(access_token)
-            credential.token_expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
-            credential.updated_at = datetime.now(UTC)
-            db.commit()
-    except HTTPException:
-        raise
-    except (ValueError, YouTubePublishError) as exc:
-        raise HTTPException(status_code=503, detail={"error": "youtube_authorization_unavailable"}) from exc
-
-    asset_root = settings.media_storage_path.resolve()
-    video_path = (asset_root / asset.storage_key).resolve()
-    if not video_path.is_relative_to(asset_root) or not video_path.is_file():
-        raise HTTPException(status_code=409, detail={"error": "media_asset_unavailable"})
-
-    try:
-        transition = db.execute(
-            update(PublishingJob)
-            .where(
-                PublishingJob.id == job.id,
-                PublishingJob.status == "queued",
-            )
-            .values(status="publishing", media_asset_id=asset.id)
-        )
-        if transition.rowcount != 1:
-            db.rollback()
-            raise HTTPException(status_code=409, detail={"error": "publishing_job_not_queued"})
-        db.commit()
-        db.expire(job)
-    except HTTPException:
-        raise
-    except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(status_code=409, detail={"error": "media_already_published_to_account"}) from exc
-
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10)) as client:
-            upload_metadata = dict(job.payload)
-            upload_metadata.pop("video_asset_id", None)
-            if not job.scheduled_at or job.scheduled_at <= datetime.now(UTC):
-                upload_metadata.pop("publish_at", None)
-            external_id = await upload_video(access_token, video_path, upload_metadata, client)
-    except YouTubePublishError as exc:
-        job = db.get(PublishingJob, job_id)
-        if job:
-            job.status = "failed"
-            job.error_data = {
-                "code": exc.code,
-                "delivery_uncertain": exc.code == "youtube_upload_failed",
-            }
-            db.commit()
-        raise HTTPException(status_code=502, detail={"error": exc.code}) from exc
-
-    job = db.get(PublishingJob, job_id)
-    if not job:
-        raise HTTPException(status_code=409, detail={"error": "publishing_job_state_lost"})
-    job.status = "succeeded"
-    job.external_post_id = external_id
-    job.published_at = datetime.now(UTC)
-    db.commit()
-    db.refresh(job)
-    return serialize_publishing_job(job)
-
+    except PublishExecutionError as exc:
+        raise HTTPException(status_code=exc.http_status, detail={"error": exc.code}) from exc
+    return serialize_publishing_job(completed)
 
 def serialize_platform_account(account: PlatformAccount) -> dict:
     return {

@@ -32,8 +32,8 @@
 | Video assets and provenance | Partially implemented | Private MP4 upload, checksum, user attestation, and derived render assets; no independent license verification or object storage |
 | Video production | Partially implemented | Bounded FFmpeg vertical transcode with probe-based QC; no image/stock selection, voice/TTS, captions, thumbnails, or storyboard burn-in |
 | YouTube OAuth and upload | Implemented, externally gated | Real official adapter is covered with mocked transport; production OAuth/API quota/account not verified |
-| Facebook OAuth and publishing | OAuth foundation only | Connection flow exists; Reel publishing executor is not implemented |
-| Scheduling/autonomy | Partially implemented | Policy and trend-refresh worker exist; no durable scheduled publishing/recovery worker |
+| Facebook OAuth and publishing | Implemented, externally gated | Resumable `video_reels` adapter (initialize → chunked transfer → finish) behind the shared policy-checked executor; mocked-transport tests pass; live publishing requires an approved Meta app and authorized Page |
+| Scheduling/autonomy | Partially implemented | Worker polls due queued jobs (`PUBLISHING_POLL_SECONDS`), re-checks policy/account/rights, defers on emergency stop/daily cap, and marks definite failures failed; uncertain deliveries require manual review |
 | Analytics and learning | Not implemented | No provider analytics ingestion or strategy learning |
 | Email and notifications | Not implemented | SMTP configuration and delivery handling absent |
 | Memory controls | Not implemented | Memory table exists; no user CRUD/export/deletion/retrieval UI |
