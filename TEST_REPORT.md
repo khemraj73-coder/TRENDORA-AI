@@ -20,6 +20,8 @@
 - Piper Nepali TTS: live synthesis verified (`ne_NP-google-medium` via `piper-tts`, 5.2s WAV). Fixed UTF-8 stdin/stdout handling for Devanagari text in all subprocess adapters (Piper stdin, Whisper/FFmpeg output capture) and SRT filename handling in transcription.
 - Whisper: whisper.cpp v1.9.2 (`whisper-cli.exe`) + `ggml-base.bin` transcribed the Piper Nepali WAV (cues/timing correct; base model mis-recognizes Nepali script as Arabic — a larger model is needed for accurate Nepali transcripts).
 - PostgreSQL: portable PostgreSQL 19 binaries — Alembic `upgrade head` through `0016` and `check` (metadata parity) pass against a live local server. Docker runtime remains unverified (Docker not installed on this host).
+- Windows app: PyInstaller onedir build + Inno Setup installer compile succeed (`TRENDORA-AI-Setup.exe`, ~38MB). The windowed executable was smoke-tested live (health + homepage 200, auto-migrations on first run); a windowed-stdio crash was found and fixed (devnull std streams + crash log).
+- Android app: Capacitor debug APK builds successfully with JDK 21 + Android SDK 34/37 (`TRENDORA-AI.apk`, ~4.6MB, debug-signed). iOS requires macOS/Xcode and is documented in PACKAGING.md.
 
 ## Warning
 
