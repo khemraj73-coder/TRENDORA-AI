@@ -119,6 +119,8 @@ def main() -> None:
     server = uvicorn.Server(config)
 
     def _open_when_ready() -> None:
+        if os.environ.get("TRENDORA_NO_BROWSER") == "1":
+            return
         deadline = time.time() + 30
         while time.time() < deadline:
             try:

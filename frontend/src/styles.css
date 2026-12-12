@@ -282,3 +282,33 @@ h1, h2, h3 { font-family: Manrope, "DM Sans", sans-serif; }
 :root[data-theme="light"] .topbar { color: #16233a; }
 :root[data-theme="light"] .secondary-action { background: #eef2f8; color: #16233a; }
 :root[data-theme="light"] .auth-submit { color: #06281f; }
+
+/* Simple OpenCode-style layout: flat surfaces, calm sidebar, command home */
+.app-shell { background: #080d16; }
+:root[data-theme="light"] .app-shell { background: #f5f7fb; }
+.sidebar { width: 232px; flex-basis: 232px; background: var(--surface); }
+.nav-item { font-size: 13.5px; padding: 9px 12px; border-radius: 10px; }
+.nav-item.active { background: rgba(81, 225, 193, .12); color: #eafffa; font-weight: 600; }
+:root[data-theme="light"] .nav-item.active { color: #0b3d34; background: rgba(13, 148, 136, .14); }
+.panel { background: var(--panel); border-radius: 16px; }
+.help-card { display: none; }
+
+.command-home { max-width: 760px; margin: 6vh auto 0; padding: 0 20px 40px; text-align: center; }
+.command-eyebrow { font-size: 11px; letter-spacing: 3px; color: var(--teal); font-weight: 700; margin: 0 0 10px; }
+.command-title { font-size: clamp(30px, 5vw, 44px); font-weight: 700; margin: 0 0 10px; letter-spacing: -0.02em; }
+.command-sub { color: var(--muted); font-size: 15px; line-height: 1.6; margin: 0 auto 26px; max-width: 560px; }
+.command-box { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 14px 14px 10px; text-align: left; box-shadow: 0 18px 50px rgba(0, 0, 0, .25); }
+.command-box textarea { width: 100%; min-height: 84px; background: transparent; border: 0; outline: none; resize: vertical; color: inherit; font: inherit; font-size: 16px; line-height: 1.55; }
+.command-box-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; }
+.command-hint { font-size: 12px; color: var(--muted); }
+.command-run { background: var(--teal); color: #06281f; border: 0; border-radius: 12px; padding: 10px 22px; font-weight: 700; font-size: 14px; cursor: pointer; }
+.command-run:disabled { opacity: .55; cursor: wait; }
+.command-chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 18px; }
+.command-chips button { background: var(--panel-soft); color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+.command-chips button:hover { color: var(--teal); border-color: var(--teal); }
+.command-result { margin-top: 24px; text-align: left; }
+@media (max-width: 680px) {
+  .command-home { margin-top: 3vh; }
+  .command-box-row { flex-direction: column; align-items: stretch; }
+  .command-run { width: 100%; }
+}

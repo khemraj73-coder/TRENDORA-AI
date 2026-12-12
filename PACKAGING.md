@@ -4,21 +4,31 @@ TRENDORA AI ships as three installable artifacts plus the Docker deployment
 (`docker-compose.yml`). Build outputs are git-ignored; run the commands
 below on a suitable host to regenerate them.
 
-## Windows desktop app (`TRENDORA-AI-Setup.exe`)
+## Windows desktop app (`TRENDORA-AI-Setup.exe`) — native window
 
-Structure: PyInstaller one-dir build of `desktop_app.py` (FastAPI backend +
-built frontend, serving on `http://127.0.0.1:8000`), wrapped by Inno Setup
-into a per-user installer with Start Menu/Desktop shortcuts. First run
-creates `%LOCALAPPDATA%\TRENDORA-AI` with its own SQLite database, media
-folder, and generated secrets; migrations run automatically.
+Structure: **Electron shell** (`packaging/electron`) that spawns the bundled
+PyInstaller backend sidecar and loads the UI in its own app window (no
+browser). electron-builder's NSIS installer is per-user with Start
+Menu/Desktop shortcuts. First run creates `%LOCALAPPDATA%\TRENDORA-AI`
+(fallback: `~\TRENDORA-AI`) with its own SQLite database, media folder, and
+generated secrets; migrations run automatically.
 
 ```powershell
 cd frontend; npm install; npm run build; cd ..
 .\.venv\Scripts\python.exe -m pip install pyinstaller
 .\.venv\Scripts\pyinstaller.exe packaging\trendora.spec --noconfirm
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" packaging\trendora.iss
-# Output: packaging\output\TRENDORA-AI-Setup.exe
+Move-Item dist\TRENDORA-AI packaging\dist\TRENDORA-AI
+cd packaging\electron; npm install
+npx electron-builder --win nsis
+# Output: packaging\output-electron\TRENDORA AI Setup 0.1.0.exe
 ```
+
+> Build note: run electron-builder from a path **without spaces**
+> (e.g. copy `packaging/` to `C:\tb\packaging`) — the bundled
+> `app-builder.exe` cannot execute from paths containing spaces on this
+> host. The legacy Inno Setup project (`packaging/trendora.iss`) builds a
+> backend-only installer that opens the default browser instead; the
+> Electron NSIS installer is the supported desktop build.
 
 Optional engines (Piper/Kokoro/Chatterbox/Whisper) are **not** bundled in the
 desktop installer (size); install them separately and point the env vars in

@@ -169,21 +169,21 @@ type DashboardCounts = {
 };
 
 const navigation = [
-  { label: "Overview", icon: "◫", group: "Workspace" },
-  { label: "AI Command Center", icon: "✦", group: "Workspace" },
-  { label: "Trend intelligence", icon: "⌁", group: "Workspace" },
-  { label: "Content studio", icon: "✳", group: "Workspace" },
-  { label: "Video library", icon: "▣", group: "Workspace" },
-  { label: "Publishing calendar", icon: "▦", group: "Workspace" },
-  { label: "Agent monitor", icon: "◎", group: "Workspace" },
-  { label: "Analytics", icon: "▥", group: "Workspace" },
-  { label: "AI memory", icon: "◈", group: "Workspace" },
-  { label: "Email center", icon: "✉", group: "Manage" },
-  { label: "Connections", icon: "⤳", group: "Manage" },
-  { label: "Settings", icon: "⚙", group: "Manage" },
-  { label: "Audience intelligence", icon: "◎", group: "Workspace" },
-  { label: "Security Center", icon: "⛨", group: "Manage" },
-  { label: "About TRENDORA AI", icon: "✦", group: "Manage" },
+  { label: "Home", icon: "⌂", group: "Workspace", display: "Home" },
+  { label: "Overview", icon: "◫", group: "Workspace", display: "Overview" },
+  { label: "Trend intelligence", icon: "⌁", group: "Workspace", display: "Trends" },
+  { label: "Content studio", icon: "✳", group: "Workspace", display: "Create" },
+  { label: "Video library", icon: "▣", group: "Workspace", display: "My Videos" },
+  { label: "Publishing calendar", icon: "▦", group: "Workspace", display: "Publish" },
+  { label: "Agent monitor", icon: "◎", group: "Workspace", display: "Agents" },
+  { label: "Analytics", icon: "▥", group: "Workspace", display: "Analytics" },
+  { label: "Audience intelligence", icon: "◎", group: "Workspace", display: "Audience" },
+  { label: "AI memory", icon: "◈", group: "Workspace", display: "Memory" },
+  { label: "Email center", icon: "✉", group: "Manage", display: "Email" },
+  { label: "Connections", icon: "⤳", group: "Manage", display: "Connections" },
+  { label: "Security Center", icon: "⛨", group: "Manage", display: "Security" },
+  { label: "Settings", icon: "⚙", group: "Manage", display: "Settings" },
+  { label: "About TRENDORA AI", icon: "✦", group: "Manage", display: "About" },
 ];
 
 const comingSoon: Record<string, string> = {
@@ -209,7 +209,7 @@ function BrandMark({ small = false }: { small?: boolean }) {
 }
 
 function App() {
-  const [active, setActive] = useState("Overview");
+  const [active, setActive] = useState("Home");
   const [health, setHealth] = useState<Health | null>(null);
   const [apiError, setApiError] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -1122,7 +1122,7 @@ function App() {
                   aria-current={active === item.label ? "page" : undefined}
                 >
                   <span className="nav-icon">{item.icon}</span>
-                  <span>{item.label}</span>
+                  <span>{item.display ?? item.label}</span>
                   {item.label === "Agent monitor" && <span className="nav-count">0</span>}
                 </button>
               ))}
@@ -1143,7 +1143,7 @@ function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{active}</strong></div>
+          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{navigation.find((item) => item.label === active)?.display ?? active}</strong></div>
           <div className="topbar-actions">
             <span className={`api-indicator ${apiError ? "offline" : health ? "online" : ""}`}>
               <i />{apiError ? "API unavailable" : health ? "API connected" : "Connecting"}
@@ -1372,24 +1372,39 @@ function App() {
                 </article>}
               </div>
             </section>
-          ) : active === "AI Command Center" ? (
-            <section className="section-placeholder">
-              <p className="eyebrow"><span className="eyebrow-line" /> CENTRAL AI BRAIN</p>
-              <h1>AI Command Center</h1>
-              <div className="panel settings-panel">
-                <h2>Give TRENDORA AI a goal</h2>
-                <p>Describe the outcome in your own words. The orchestrator turns it into a validated task plan (trend research, scripting, rendering, publishing, learning…) and queues each task for the Agent Monitor. Planning uses your configured local Ollama model; nothing is published without your saved permissions.</p>
-                {pageError && <p className="form-error" role="alert">{pageError}</p>}
-                <form className="policy-form" onSubmit={(event) => void runCommand(event)}>
-                  <label>Instruction<textarea required minLength={2} rows={4} value={commandInstruction} onChange={(event) => setCommandInstruction(event.target.value)} placeholder="e.g. Research technology trends today, draft a 45-second Nepali script, and prepare a vertical video" /></label>
-                  <button type="submit" className="auth-submit" disabled={commandBusy}>{commandBusy ? "Planning…" : "Create plan"} <span>✦</span></button>
-                </form>
-                {commandResult && <div>
-                  <p className="success-message" role="status">{commandResult.summary} <small>· model {commandResult.model}</small></p>
-                  <div className="data-list">{commandResult.tasks.map((task) => <div className="data-row" key={task.id}><span>{task.title}<small>{task.task_type}</small></span><strong>{task.status}</strong></div>)}</div>
-                  <button type="button" className="text-button" onClick={() => setActive("Agent monitor")}>Open Agent Monitor <span>→</span></button>
-                </div>}
+          ) : active === "Home" ? (
+            <section className="command-home">
+              <p className="command-eyebrow">TRENDORA AI</p>
+              <h1 className="command-title">आज के बनाउने?</h1>
+              <p className="command-sub">आफ्नो goal भन्नुहोस् — TRENDORA ले plan बनाएर tasks चलाउँछ।<br />Tell TRENDORA your goal and it will plan the work for you.</p>
+              {pageError && <p className="form-error" role="alert">{pageError}</p>}
+              <form className="command-box" onSubmit={(event) => void runCommand(event)}>
+                <textarea
+                  required
+                  minLength={2}
+                  rows={3}
+                  value={commandInstruction}
+                  onChange={(event) => setCommandInstruction(event.target.value)}
+                  placeholder="e.g. आजको trending topic मा एउटा Nepali tech video बनाउ..."
+                  aria-label="Instruction for TRENDORA AI"
+                />
+                <div className="command-box-row">
+                  <span className="command-hint">Ollama model प्रयोग हुन्छ · publishing तपाईंको permissions भित्र मात्र</span>
+                  <button type="submit" className="command-run" disabled={commandBusy}>{commandBusy ? "Planning…" : "Run →"}</button>
+                </div>
+              </form>
+              <div className="command-chips" aria-label="Quick actions">
+                <button type="button" onClick={() => setCommandInstruction("आजको trending topic मा एउटा छोटो video बनाउ")}>🔥 Trending video</button>
+                <button type="button" onClick={() => setCommandInstruction("Technology विषयमा 45 सेकेन्डको Nepali script लेख")}>✍️ Script लेख</button>
+                <button type="button" onClick={() => setActive("Video library")}>🎬 मेरो Videos</button>
+                <button type="button" onClick={() => setActive("Analytics")}>📊 Analytics हेर</button>
+                <button type="button" onClick={() => setActive("Trend intelligence")}>📈 Trends हेर</button>
               </div>
+              {commandResult && <div className="panel command-result">
+                <p className="success-message" role="status">{commandResult.summary} <small>· model {commandResult.model}</small></p>
+                <div className="data-list">{commandResult.tasks.map((task) => <div className="data-row" key={task.id}><span>{task.title}<small>{task.task_type}</small></span><strong>{task.status}</strong></div>)}</div>
+                <button type="button" className="text-button" onClick={() => setActive("Agent monitor")}>Agents मा प्रगति हेर्नुहोस् <span>→</span></button>
+              </div>}
             </section>
           ) : active === "Analytics" ? (
             <section className="section-placeholder">
@@ -1487,7 +1502,7 @@ function App() {
                 <p>TRENDORA AI is an autonomous AI social media operations platform: it discovers trends, writes original scripts, generates voiceovers, renders vertical videos, and publishes to Facebook Reels and YouTube Shorts within permissions you control — then measures performance and improves.</p>
                 <p>Discover. Analyze. Create. Publish. Learn. Grow.</p>
                 <p>Founder: Khemraj Bhattarai<br/>Contact: {health?.contact_email ?? "khemraj73@gmail.com"}<br/>Platforms: Facebook · YouTube<br/>Languages: Nepali · Hindi · English</p>
-                <button type="button" className="text-button" onClick={() => setActive("AI Command Center")}>Open the Command Center <span>→</span></button>
+                <button type="button" className="text-button" onClick={() => setActive("Home")}>Open Home <span>→</span></button>
               </div>
             </section>
           ) : (

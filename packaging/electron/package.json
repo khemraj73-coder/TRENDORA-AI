@@ -1,0 +1,46 @@
+{
+  "name": "trendora-ai-desktop",
+  "version": "0.1.0",
+  "description": "TRENDORA AI native desktop app (Electron shell + bundled backend)",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "build": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "ai.trendora.app",
+    "productName": "TRENDORA AI",
+    "directories": {
+      "output": "../output-electron"
+    },
+    "files": [
+      "main.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/TRENDORA-AI",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "../icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TRENDORA AI"
+    }
+  }
+}
