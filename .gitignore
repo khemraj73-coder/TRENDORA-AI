@@ -5,6 +5,15 @@
 .venv312/
 pip-build-env-*/
 pip-build-tracker-*/
+packaging/dist/
+packaging/build/
+packaging/output/
+*.apk
+*.exe
+build/
+dist/
+TRENDORA-DATA/
+_tmp/
 __pycache__/
 *.py[cod]
 .pytest_cache/

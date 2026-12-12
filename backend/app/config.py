@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     tts_device: str = "cpu"
     pexels_api_key: str = ""
     object_storage_bucket: str = ""
+    frontend_dist: str = ""
     image_generation_max_bytes: Annotated[int, Field(ge=100_000, le=100_000_000)] = 10_000_000
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",

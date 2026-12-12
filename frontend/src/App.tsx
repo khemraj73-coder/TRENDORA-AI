@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
 
+function getApiBase(): string {
+  const stored = localStorage.getItem("trendora_api_base");
+  const base = stored || (import.meta.env.VITE_API_BASE_URL as string | undefined) || "http://127.0.0.1:8000";
+  return base.replace(/\/$/, "");
+}
+
 type Health = {
   status: string;
   service: string;
@@ -260,6 +266,7 @@ function App() {
   const [stockQuery, setStockQuery] = useState("");
   const [stockResults, setStockResults] = useState<StockResult[]>([]);
   const [stockBusyId, setStockBusyId] = useState("");
+  const [apiBaseInput, setApiBaseInput] = useState(() => localStorage.getItem("trendora_api_base") || "");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [imagePrompt, setImagePrompt] = useState("");
@@ -270,7 +277,7 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
 
     fetch(`${apiBase}/api/v1/health`, { signal: controller.signal })
       .then((response) => {
@@ -291,7 +298,7 @@ function App() {
 
   useEffect(() => {
     if (!authToken) return;
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     fetch(`${apiBase}/api/v1/auth/me`, {
       headers: { Authorization: `Bearer ${authToken}` },
     })
@@ -308,7 +315,7 @@ function App() {
 
   useEffect(() => {
     if (!authToken) return;
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const headers = { Authorization: `Bearer ${authToken}` };
     setPageError("");
     if (active === "Settings") {
@@ -425,7 +432,7 @@ function App() {
     event.preventDefault();
     setAuthBusy(true);
     setAuthError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     try {
       const endpoint = authMode === "login" ? "login" : "register";
       const payload = authMode === "login"
@@ -460,7 +467,7 @@ function App() {
 
   async function startOAuth(provider: "google" | "meta") {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     try {
       const response = await fetch(`${apiBase}/api/v1/oauth/${provider}/start`, {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -479,7 +486,7 @@ function App() {
     event.preventDefault();
     if (!policy) return;
     setPolicyMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/automation/policy`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -505,7 +512,7 @@ function App() {
     event.preventDefault();
     if (!user) return;
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/strategies`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -536,7 +543,7 @@ function App() {
     if (!strategyId) return;
     setPageError("");
     setGeneratedContent(null);
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/scripts/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -560,7 +567,7 @@ function App() {
     if (!videoFile) return;
     setPageError("");
     setUploadBusy(true);
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const formData = new FormData();
     formData.append("video", videoFile);
     try {
@@ -584,7 +591,7 @@ function App() {
 
   async function confirmVideoRights(assetId: string) {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/media-assets/${assetId}/rights-confirmation`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -603,7 +610,7 @@ function App() {
 
   async function syncJobAnalytics(jobId: string) {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/analytics/sync/${jobId}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -620,7 +627,7 @@ function App() {
   async function createMemoryEntry(event: import("react").FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/memory`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -637,7 +644,7 @@ function App() {
 
   async function deleteMemoryEntry(memoryId: string) {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/memory/${memoryId}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -651,7 +658,7 @@ function App() {
 
   async function exportMemories() {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/memory/export`, {
       headers: { Authorization: `Bearer ${authToken}` },
     });
@@ -671,7 +678,7 @@ function App() {
   async function sendTestEmail() {
     setPageError("");
     setEmailMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/email/test`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -686,7 +693,7 @@ function App() {
 
   async function runScriptQualityCheck(scriptId: string, kind: "fact-check" | "copyright-check") {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/scripts/${scriptId}/${kind}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -719,7 +726,7 @@ function App() {
   async function generateVoiceover(scriptId: string) {
     setPageError("");
     setPolicyMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/scripts/${scriptId}/voiceover`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -745,7 +752,7 @@ function App() {
       setPageError("Enter at least one keyword (comma-separated, up to 5).");
       return;
     }
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/trends/discover/google`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -763,7 +770,7 @@ function App() {
   async function searchStockVideos(event: import("react").FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/stock/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -781,7 +788,7 @@ function App() {
   async function downloadStockVideo(result: StockResult) {
     setPageError("");
     setStockBusyId(result.id);
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     try {
       const response = await fetch(`${apiBase}/api/v1/stock/download`, {
         method: "POST",
@@ -802,7 +809,7 @@ function App() {
   async function sendWeeklyReport() {
     setPageError("");
     setEmailMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/email/weekly-report`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -819,7 +826,7 @@ function App() {
     event.preventDefault();
     setPageError("");
     setEmailMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/auth/password/change`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -843,7 +850,7 @@ function App() {
     event.preventDefault();
     setPageError("");
     setImageBusy(true);
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     try {
       const response = await fetch(`${apiBase}/api/v1/images/generate`, {
         method: "POST",
@@ -864,7 +871,7 @@ function App() {
   async function discoverFacebookTrends() {
     setPageError("");
     setTrendMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const headers = { Authorization: `Bearer ${authToken}` };
     const accountsResponse = await fetch(`${apiBase}/api/v1/platform-accounts`, { headers });
     if (!accountsResponse.ok) {
@@ -895,7 +902,7 @@ function App() {
     event.preventDefault();
     setPageError("");
     setCommandBusy(true);
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     try {
       const response = await fetch(`${apiBase}/api/v1/command`, {
         method: "POST",
@@ -914,7 +921,7 @@ function App() {
 
   async function createThumbnail(asset: MediaAsset) {
     setPageError("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/media-assets/${asset.id}/thumbnail`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -934,7 +941,7 @@ function App() {
     setPageError("");
     setPublishMessage("");
     setRenderBusyId(asset.id);
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` };
     try {
       const createResponse = await fetch(`${apiBase}/api/v1/render-jobs`, {
@@ -976,7 +983,7 @@ function App() {
     if (!selectedYoutubeAccount || !publishTitle.trim()) return;
     setPageError("");
     setPublishMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` };
     try {
       const createResponse = await fetch(`${apiBase}/api/v1/publishing/jobs`, {
@@ -1024,7 +1031,7 @@ function App() {
   }
 
   async function emergencyStop() {
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/automation/emergency-stop`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -1038,7 +1045,7 @@ function App() {
   }
 
   async function disconnectAccount(accountId: string) {
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/platform-accounts/${accountId}/disconnect`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -1053,7 +1060,7 @@ function App() {
   async function discoverYouTubeTrends() {
     setPageError("");
     setTrendMessage("");
-    const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    const apiBase = getApiBase().replace(/\/$/, "");
     const response = await fetch(`${apiBase}/api/v1/trends/discover/youtube?region_code=US`, {
       method: "POST",
       headers: { Authorization: `Bearer ${authToken}` },
@@ -1461,6 +1468,12 @@ function App() {
                   <label>New password<input type="password" required minLength={12} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" /></label>
                   <button type="submit" className="auth-submit">Update password <span>→</span></button>
                   <small>Changing your password signs out all other sessions immediately.</small>
+                </form>
+                <form className="policy-form" onSubmit={(event) => { event.preventDefault(); if (apiBaseInput.trim()) { localStorage.setItem("trendora_api_base", apiBaseInput.trim().replace(/\/$/, "")); } else { localStorage.removeItem("trendora_api_base"); } window.location.reload(); }}>
+                  <h3>App server URL (Android/iOS)</h3>
+                  <label>Backend URL<input value={apiBaseInput} onChange={(event) => setApiBaseInput(event.target.value)} placeholder="https://your-server.example.com or http://192.168.1.10:8000" /></label>
+                  <button type="submit" className="auth-submit">Save &amp; reload <span>→</span></button>
+                  <small>Mobile apps installed from APK/IPA use this server. Leave empty on desktop/web to use the built-in default.</small>
                 </form>
                 <p>Password resets are also available via <code>POST /api/v1/auth/password-reset/request</code> (generic response, token emailed when SMTP is configured).</p>
               </div>

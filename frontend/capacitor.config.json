@@ -1,0 +1,9 @@
+{
+  "appId": "ai.trendora.app",
+  "appName": "TRENDORA AI",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}

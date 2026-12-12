@@ -2480,3 +2480,23 @@ def serialize_task(db: Session, task: AgentTask) -> dict:
             for execution in executions
         ],
     }
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_frontend(full_path: str):
+    """Serve the built SPA when FRONTEND_DIST is configured (desktop app)."""
+
+    from fastapi.responses import FileResponse
+
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail={"error": "not_found"})
+    dist = Path(settings.frontend_dist) if settings.frontend_dist else None
+    if not dist or not dist.is_dir():
+        raise HTTPException(status_code=404, detail={"error": "frontend_not_configured"})
+    candidate = (dist / full_path).resolve()
+    if full_path and candidate.is_relative_to(dist.resolve()) and candidate.is_file():
+        return FileResponse(candidate)
+    index = dist / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    raise HTTPException(status_code=404, detail={"error": "frontend_not_configured"})
