@@ -403,3 +403,14 @@ def test_render_job_is_scoped_to_owner(tmp_path, monkeypatch) -> None:
 
     app.dependency_overrides.clear()
     engine.dispose()
+
+
+def test_sha256_file_streams_large_media_file(tmp_path) -> None:
+    import hashlib
+
+    from app.render_service import sha256_file
+
+    path = tmp_path / "large-media.bin"
+    payload = (b"media-chunk-" * 200_000) + b"end"
+    path.write_bytes(payload)
+    assert sha256_file(path) == hashlib.sha256(payload).hexdigest()
