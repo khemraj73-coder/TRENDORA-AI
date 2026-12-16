@@ -1,3 +1,4 @@
+import hashlib
 import shutil
 import subprocess
 from uuid import uuid4
@@ -11,6 +12,7 @@ from app.auth import require_user
 from app.database import get_db
 from app.main import app, settings
 from app.models import Base, MediaAsset, User
+from app.render_service import sha256_file
 from app.rendering import (
     PROFILES,
     RenderError,
@@ -403,3 +405,9 @@ def test_render_job_is_scoped_to_owner(tmp_path, monkeypatch) -> None:
 
     app.dependency_overrides.clear()
     engine.dispose()
+
+def test_sha256_file_streams_large_media_with_stable_digest(tmp_path) -> None:
+    media = tmp_path / "large-render.bin"
+    payload = (b"trendora-media-chunk-" * 100_000) + b"end"
+    media.write_bytes(payload)
+    assert sha256_file(media) == hashlib.sha256(payload).hexdigest()
